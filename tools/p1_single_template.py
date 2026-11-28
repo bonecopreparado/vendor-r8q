@@ -82,7 +82,7 @@ P0R7_PAYLOAD_ROWS
     if 'PAYLOAD_DIR' in s:raise ValueError('External payload dependency remains')
     if build_label=='P1r5':
         from p1r5_installer import upgrade
-        s=upgrade(s)
+        s=upgrade(s, root=root)
     return s
 
 if __name__=='__main__':print(template(),end='')

@@ -21,20 +21,38 @@ SYNC_IPA_FILES = (
 )
 
 
-def upgrade(script):
+def _vendor_extent(root):
+    root = Path(root)
+    for rel in ('reports/p1/ci-build/super-build.json', 'reports/p1/super-build.json'):
+        path = root / rel
+        if path.is_file():
+            import json
+            report = json.loads(path.read_text())
+            for item in report.get('embedded_sources', ()):
+                if item.get('name') == 'vendor':
+                    return int(item['physical_offset']), int(item['bytes'])
+    return 0, 0
+
+
+def upgrade(script, root=None):
     rows='\n'.join(r['name']+' '+r['sha256']for r in profile()['stock'])
     rows_immut='\n'.join(name+' '+digest for name,digest in IMMUTABLE_IPA_SEGMENTS)
     rows_sync='\n'.join(name+' '+str(min_bytes) for name,min_bytes in SYNC_IPA_FILES)
+    vendor_offset, vendor_bytes = _vendor_extent(root or Path(__file__).resolve().parents[1])
     anchor='ui_print "Single ZIP: native 64-bit stored-member reader is ready."\n'
     if script.count(anchor)!=1:raise ValueError('Native bootstrap anchor changed')
     guard='''STOCK_MOUNTED=0
 VENDOR_SYNC_MOUNTED=0
+VENDOR_LOOP=""
 IPA_SYNC_NEEDED=0
 p1r5_cleanup() {
     result=$?
     trap - EXIT HUP INT TERM
     if [ "$VENDOR_SYNC_MOUNTED" = 1 ]; then
         umount "$WORK/vendor-sync" || { ui_print "ERROR: temporary vendor sync mount could not be released."; result=1; }
+    fi
+    if [ -n "$VENDOR_LOOP" ]; then
+        losetup -d "$VENDOR_LOOP" 2>/dev/null || true
     fi
     if [ "$STOCK_MOUNTED" = 1 ]; then
         umount "$WORK/stock-fw" || { ui_print "ERROR: temporary read-only firmware mount could not be released."; result=1; }
@@ -147,20 +165,19 @@ super_real="$(readlink -f "$SUPER")" || abort "Cannot resolve Super after writin
 prefix_after="$("$ZIPREAD" --read-block "$super_real" 0 4096 | hash_stream)" || abort "Cannot reread preserved Super prefix."
 [ "${prefix_after%% *}" = "$prefix_before" ] || abort "Super prefix changed; restore the base."
 if [ "$IPA_SYNC_NEEDED" = 1 ]; then
-    ui_print "P1r5: Syncing device APNHLOS IPA firmware into logical Vendor..."
-    VENDOR_DM=""
-    for dm_name in /sys/block/dm-*/dm/name; do
-        [ -r "$dm_name" ] || continue
-        if [ "$(cat "$dm_name")" = vendor ]; then
-            dm_dev="/dev/block/$(basename "$(dirname "$(dirname "$dm_name")")")"
-            [ -b "$dm_dev" ] && VENDOR_DM="$dm_dev" && break
-        fi
-    done
-    [ -n "$VENDOR_DM" ] || [ ! -e /dev/block/mapper/vendor ] || VENDOR_DM="$(readlink -f /dev/block/mapper/vendor)"
-    [ -n "$VENDOR_DM" ] && [ -b "$VENDOR_DM" ] || abort "Cannot locate logical Vendor block device for APNHLOS IPA sync."
+    ui_print "P1r5: Syncing device APNHLOS IPA firmware into logical Vendor (offset @@VENDOR_OFFSET@@)..."
     mkdir "$WORK/vendor-sync" || abort "Cannot create temporary Vendor mount for APNHLOS IPA sync."
-    mount -t ext4 -o rw "$VENDOR_DM" "$WORK/vendor-sync" || abort "Cannot mount logical Vendor for APNHLOS IPA sync."
-    VENDOR_SYNC_MOUNTED=1
+    if mount -t ext4 -o rw,loop,offset=@@VENDOR_OFFSET@@,sizelimit=@@VENDOR_BYTES@@ "$super_real" "$WORK/vendor-sync" 2>/dev/null; then
+        VENDOR_SYNC_MOUNTED=1
+    elif VENDOR_LOOP="$(losetup -f -o @@VENDOR_OFFSET@@ --sizelimit @@VENDOR_BYTES@@ --show "$super_real" 2>/dev/null)" && [ -b "$VENDOR_LOOP" ]; then
+        mount -t ext4 -o rw "$VENDOR_LOOP" "$WORK/vendor-sync" || abort "Cannot mount loopback Vendor ($VENDOR_LOOP) for APNHLOS IPA sync."
+        VENDOR_SYNC_MOUNTED=1
+    elif VENDOR_LOOP="$(losetup -f -o @@VENDOR_OFFSET@@ --show "$super_real" 2>/dev/null)" && [ -b "$VENDOR_LOOP" ]; then
+        mount -t ext4 -o rw "$VENDOR_LOOP" "$WORK/vendor-sync" || abort "Cannot mount loopback Vendor ($VENDOR_LOOP) for APNHLOS IPA sync."
+        VENDOR_SYNC_MOUNTED=1
+    else
+        abort "Cannot attach loopback Vendor at offset @@VENDOR_OFFSET@@ for APNHLOS IPA sync."
+    fi
     while read -r file expected; do
         dest="$WORK/vendor-sync/firmware/$file"
         cp "$WORK/apnhlos-sync/$file" "$dest" || abort "Cannot write APNHLOS IPA firmware: $file."
@@ -173,8 +190,13 @@ if [ "$IPA_SYNC_NEEDED" = 1 ]; then
     sync
     umount "$WORK/vendor-sync" || abort "Cannot unmount logical Vendor after APNHLOS IPA sync."
     VENDOR_SYNC_MOUNTED=0
+    if [ -n "$VENDOR_LOOP" ]; then
+        losetup -d "$VENDOR_LOOP" 2>/dev/null || true
+        VENDOR_LOOP=""
+    fi
+    "$ZIPREAD" --flush-block "$super_real" || true
     ui_print "P1r5: Device APNHLOS IPA firmware synced to Vendor."
-fi'''
+fi'''.replace('@@VENDOR_OFFSET@@', str(vendor_offset)).replace('@@VENDOR_BYTES@@', str(vendor_bytes))
     if script.count(old)!=1:raise ValueError('Super prefix readback anchor differs')
     return script.replace(old,new)
 
