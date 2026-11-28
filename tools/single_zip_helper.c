@@ -15,6 +15,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
+#include <sys/sysmacros.h>
+#include <linux/dm-ioctl.h>
 #include <linux/fs.h>
 #include <unistd.h>
 _Static_assert(sizeof(off_t)>=8,"64-bit file offsets are required");
@@ -91,6 +93,85 @@ static int block_command(int argc,char **argv) {
         free(allocated);
     }
     if(close(handle))die("readback target close failed");
+    return 1;
+}
+static void dm_init_hdr(struct dm_ioctl *dmi,size_t size,const char *name) {
+    memset(dmi,0,size);
+    dmi->version[0]=DM_VERSION_MAJOR;
+    dmi->version[1]=0;
+    dmi->version[2]=0;
+    dmi->data_size=(uint32_t)size;
+    dmi->data_start=sizeof(struct dm_ioctl);
+    snprintf(dmi->name,sizeof(dmi->name),"%s",name);
+}
+static int dm_valid_name(const char *name) {
+    size_t len=strlen(name);
+    if(!len || len>=64)return 0;
+    for(size_t i=0;i<len;i++) {
+        char c=name[i];
+        int ok=(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_';
+        if(!ok)return 0;
+    }
+    return 1;
+}
+static int dm_command(int argc,char **argv) {
+    int unmap=argc==3 && !strcmp(argv[1],"--dm-unmap");
+    int map=argc==6 && !strcmp(argv[1],"--dm-map");
+    if(!unmap && !map)return 0;
+    if(!dm_valid_name(argv[2]))die("invalid dm device name");
+    union { struct dm_ioctl dmi; unsigned char raw[4096]; } buf;
+    if(unmap) {
+        int ctrl=open("/dev/device-mapper",O_RDWR|O_CLOEXEC);
+        if(ctrl<0)die("cannot open /dev/device-mapper");
+        dm_init_hdr(&buf.dmi,sizeof(buf),argv[2]);
+        if(ioctl(ctrl,DM_DEV_REMOVE,&buf.dmi))die("DM_DEV_REMOVE failed");
+        if(close(ctrl))die("device-mapper close failed");
+        return 1;
+    }
+    int bfd=open(argv[3],O_RDONLY|O_CLOEXEC|O_NOFOLLOW);struct stat st;
+    if(bfd<0 || fstat(bfd,&st) || !S_ISBLK(st.st_mode))die("dm-map target must be a block device");
+    uint64_t capacity=0;
+    if(ioctl(bfd,BLKGETSIZE64,&capacity))die("cannot read dm-map block capacity");
+    if(close(bfd))die("dm-map backing close failed");
+    if(capacity!=UINT64_C(10292822016))die("unexpected super capacity for dm-map");
+    uint64_t offset=decimal64(argv[4]),length=decimal64(argv[5]);
+    if(!length || (offset|length)%4096 || offset>capacity || length>capacity-offset)
+        die("unaligned/out-of-bounds dm-map range");
+    int ctrl=open("/dev/device-mapper",O_RDWR|O_CLOEXEC);
+    if(ctrl<0)die("cannot open /dev/device-mapper");
+    dm_init_hdr(&buf.dmi,sizeof(buf),argv[2]);
+    if(ioctl(ctrl,DM_DEV_CREATE,&buf.dmi))die("DM_DEV_CREATE failed");
+    dm_init_hdr(&buf.dmi,sizeof(buf),argv[2]);
+    buf.dmi.target_count=1;
+    struct dm_target_spec *spec=(struct dm_target_spec *)(buf.raw+sizeof(struct dm_ioctl));
+    spec->sector_start=0;
+    spec->length=length/512;
+    spec->status=0;
+    snprintf(spec->target_type,sizeof(spec->target_type),"linear");
+    char *params=(char *)(buf.raw+sizeof(struct dm_ioctl)+sizeof(struct dm_target_spec));
+    int plen=snprintf(params,sizeof(buf.raw)-sizeof(struct dm_ioctl)-sizeof(struct dm_target_spec),
+                      "%u:%u %" PRIu64,(unsigned)major(st.st_rdev),(unsigned)minor(st.st_rdev),
+                      offset/512);
+    if(plen<=0 || (size_t)plen>=256) {
+        dm_init_hdr(&buf.dmi,sizeof(buf),argv[2]);
+        (void)ioctl(ctrl,DM_DEV_REMOVE,&buf.dmi);
+        die("dm-map parameter overflow");
+    }
+    spec->next=(uint32_t)((sizeof(struct dm_target_spec)+(size_t)plen+1u+7u)&~7u);
+    if(ioctl(ctrl,DM_TABLE_LOAD,&buf.dmi)) {
+        dm_init_hdr(&buf.dmi,sizeof(buf),argv[2]);
+        (void)ioctl(ctrl,DM_DEV_REMOVE,&buf.dmi);
+        die("DM_TABLE_LOAD failed");
+    }
+    dm_init_hdr(&buf.dmi,sizeof(buf),argv[2]);
+    if(ioctl(ctrl,DM_DEV_SUSPEND,&buf.dmi)) {
+        dm_init_hdr(&buf.dmi,sizeof(buf),argv[2]);
+        (void)ioctl(ctrl,DM_DEV_REMOVE,&buf.dmi);
+        die("DM_DEV_SUSPEND resume failed");
+    }
+    dev_t dm_dev=(dev_t)buf.dmi.dev;
+    if(close(ctrl))die("device-mapper close failed");
+    printf("%u %u\n",(unsigned)major(dm_dev),(unsigned)minor(dm_dev));
     return 1;
 }
 static uint16_t u16(const unsigned char *p) { return (uint16_t)(p[0]|(uint16_t)p[1]<<8); }
@@ -201,6 +282,7 @@ static struct entry lookup(const char *wanted,uint64_t *central_start) {
 }
 int main(int argc,char **argv) {
     if(block_command(argc,argv))return 0;
+    if(dm_command(argc,argv))return 0;
     int size_only=argc==4 && !strcmp(argv[1],"--size");
     if(argc==2 && !strcmp(argv[1],"--version")){puts("r8q-zipread 2 ZIP64 stored, 64-bit pread, CRC32");return 0;}
     if((!size_only&&argc!=3)||(size_only&&argc!=4))die("usage: r8q-zipread [--size] ZIP MEMBER");

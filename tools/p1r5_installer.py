@@ -43,7 +43,7 @@ def upgrade(script, root=None):
     if script.count(anchor)!=1:raise ValueError('Native bootstrap anchor changed')
     guard='''STOCK_MOUNTED=0
 VENDOR_SYNC_MOUNTED=0
-VENDOR_LOOP=""
+VENDOR_DM=""
 IPA_SYNC_NEEDED=0
 p1r5_cleanup() {
     result=$?
@@ -51,13 +51,13 @@ p1r5_cleanup() {
     if [ "$VENDOR_SYNC_MOUNTED" = 1 ]; then
         umount "$WORK/vendor-sync" || { ui_print "ERROR: temporary vendor sync mount could not be released."; result=1; }
     fi
-    if [ -n "$VENDOR_LOOP" ]; then
-        losetup -d "$VENDOR_LOOP" 2>/dev/null || true
+    if [ -n "$VENDOR_DM" ]; then
+        "$ZIPREAD" --dm-unmap "$VENDOR_DM" 2>/dev/null || true
     fi
     if [ "$STOCK_MOUNTED" = 1 ]; then
         umount "$WORK/stock-fw" || { ui_print "ERROR: temporary read-only firmware mount could not be released."; result=1; }
     fi
-    for name in zipread probe flush-check payload.rows stock.rows immut.rows sync.spec apnhlos-sync.rows direct-probe; do rm -f "$WORK/$name" || result=1; done
+    for name in zipread probe flush-check payload.rows stock.rows immut.rows sync.spec apnhlos-sync.rows direct-probe vendor-dm; do rm -f "$WORK/$name" || result=1; done
     if [ -d "$WORK/apnhlos-sync" ]; then rm -rf "$WORK/apnhlos-sync" || result=1; fi
     if [ -d "$WORK/vendor-sync" ]; then rmdir "$WORK/vendor-sync" 2>/dev/null || result=1; fi
     if [ -d "$WORK/stock-fw" ]; then rmdir "$WORK/stock-fw" 2>/dev/null || result=1; fi
@@ -167,17 +167,27 @@ prefix_after="$("$ZIPREAD" --read-block "$super_real" 0 4096 | hash_stream)" || 
 if [ "$IPA_SYNC_NEEDED" = 1 ]; then
     ui_print "P1r5: Syncing device APNHLOS IPA firmware into logical Vendor (offset @@VENDOR_OFFSET@@)..."
     mkdir "$WORK/vendor-sync" || abort "Cannot create temporary Vendor mount for APNHLOS IPA sync."
-    if mount -t ext4 -o rw,loop,offset=@@VENDOR_OFFSET@@,sizelimit=@@VENDOR_BYTES@@ "$super_real" "$WORK/vendor-sync" 2>/dev/null; then
-        VENDOR_SYNC_MOUNTED=1
-    elif VENDOR_LOOP="$(losetup -f -o @@VENDOR_OFFSET@@ --sizelimit @@VENDOR_BYTES@@ --show "$super_real" 2>/dev/null)" && [ -b "$VENDOR_LOOP" ]; then
-        mount -t ext4 -o rw "$VENDOR_LOOP" "$WORK/vendor-sync" || abort "Cannot mount loopback Vendor ($VENDOR_LOOP) for APNHLOS IPA sync."
-        VENDOR_SYNC_MOUNTED=1
-    elif VENDOR_LOOP="$(losetup -f -o @@VENDOR_OFFSET@@ --show "$super_real" 2>/dev/null)" && [ -b "$VENDOR_LOOP" ]; then
-        mount -t ext4 -o rw "$VENDOR_LOOP" "$WORK/vendor-sync" || abort "Cannot mount loopback Vendor ($VENDOR_LOOP) for APNHLOS IPA sync."
-        VENDOR_SYNC_MOUNTED=1
-    else
-        abort "Cannot attach loopback Vendor at offset @@VENDOR_OFFSET@@ for APNHLOS IPA sync."
+    "$ZIPREAD" --dm-unmap r8q-vendor-sync 2>/dev/null || true
+    dm_ids="$("$ZIPREAD" --dm-map r8q-vendor-sync "$super_real" @@VENDOR_OFFSET@@ @@VENDOR_BYTES@@)" || abort "Cannot create dm-linear Vendor mapping at offset @@VENDOR_OFFSET@@ for APNHLOS IPA sync."
+    VENDOR_DM=r8q-vendor-sync
+    set -- $dm_ids
+    [ "$#" -eq 2 ] || abort "Unexpected dm-linear device identity: $dm_ids."
+    dm_major="$1"; dm_minor="$2"
+    VENDOR_DEV="/dev/block/dm-$dm_minor"
+    tries=0
+    while [ ! -b "$VENDOR_DEV" ] && [ "$tries" -lt 3 ]; do
+        sleep 1 2>/dev/null || true
+        tries=$((tries+1))
+    done
+    if [ ! -b "$VENDOR_DEV" ]; then
+        mknod "$WORK/vendor-dm" b "$dm_major" "$dm_minor" || abort "Cannot create dm-linear node ($dm_major:$dm_minor) for APNHLOS IPA sync."
+        VENDOR_DEV="$WORK/vendor-dm"
     fi
+    if ! mount -t ext4 -o rw "$VENDOR_DEV" "$WORK/vendor-sync"; then
+        dmesg 2>/dev/null | grep -iE 'ext4|dm-|vendor|sda' | tail -n 10 || true
+        abort "Cannot mount dm-linear Vendor ($VENDOR_DEV, $dm_major:$dm_minor) for APNHLOS IPA sync."
+    fi
+    VENDOR_SYNC_MOUNTED=1
     while read -r file expected; do
         dest="$WORK/vendor-sync/firmware/$file"
         cp "$WORK/apnhlos-sync/$file" "$dest" || abort "Cannot write APNHLOS IPA firmware: $file."
@@ -190,10 +200,9 @@ if [ "$IPA_SYNC_NEEDED" = 1 ]; then
     sync
     umount "$WORK/vendor-sync" || abort "Cannot unmount logical Vendor after APNHLOS IPA sync."
     VENDOR_SYNC_MOUNTED=0
-    if [ -n "$VENDOR_LOOP" ]; then
-        losetup -d "$VENDOR_LOOP" 2>/dev/null || true
-        VENDOR_LOOP=""
-    fi
+    "$ZIPREAD" --dm-unmap "$VENDOR_DM" || abort "Cannot release dm-linear Vendor mapping after APNHLOS IPA sync."
+    VENDOR_DM=""
+    rm -f "$WORK/vendor-dm"
     "$ZIPREAD" --flush-block "$super_real" || true
     ui_print "P1r5: Device APNHLOS IPA firmware synced to Vendor."
 fi'''.replace('@@VENDOR_OFFSET@@', str(vendor_offset)).replace('@@VENDOR_BYTES@@', str(vendor_bytes))
