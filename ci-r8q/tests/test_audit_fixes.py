@@ -13,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 from p1_single_template import template
-from p1r5_installer import G780G_EYJ1_STOCK
+from p1r5_installer import IMMUTABLE_IPA_SEGMENTS, SYNC_IPA_FILES
 from vendor_security import audit_fixes, keymaster_tee
 
 SHELL = os.environ.get('MKSH_BINARY', shutil.which('bash'))
@@ -133,18 +133,19 @@ class Tests(unittest.TestCase):
         # Idempotent if already ordered
         self.assertEqual(keymaster_tee.reorder_needed_vndk30(patched), patched)
 
-    def test_p1r5_preflight_accepts_g780g_eyj1_profile_and_stages_sync(self):
-        with tempfile.TemporaryDirectory(prefix='r8q-g780g-preflight-') as tmp:
+    def test_p1r5_preflight_accepts_any_authentic_r8q_apnhlos_and_stages_sync(self):
+        with tempfile.TemporaryDirectory(prefix='r8q-hxl1-preflight-') as tmp:
             r = Path(tmp)
             (r / 'bin').mkdir()
             (r / 'work').mkdir()
             (r / 'stock').mkdir()
             (r / 'device').write_bytes(b'fixture')
             (r / 'mounts').write_text('')
-            # Populate fake G780G stock files whose sha256sum is returned by stubbed sha256sum
-            g780g_map = dict(G780G_EYJ1_STOCK)
-            for name in g780g_map:
-                (r / 'stock' / name).write_text(name)
+            immut_map = dict(IMMUTABLE_IPA_SEGMENTS)
+            for name in immut_map:
+                (r / 'stock' / name).write_bytes(b'X' * 4096)
+            for name, min_bytes in SYNC_IPA_FILES:
+                (r / 'stock' / name).write_bytes(b'S' * min_bytes)
             source = template(build_label='P1r5')
             begin = source.index('STOCK_MOUNTED=0\n')
             end = source.index('ui_print "P1r5: Samsung firmware profile matches;', begin)
@@ -171,9 +172,10 @@ class Tests(unittest.TestCase):
                 f'(r / "mounts").write_text("")\n'
             )
             (r / 'bin/sha256sum').write_text(
-                f'#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\n'
-                f'm = {g780g_map!r}\np = Path(sys.argv[1])\n'
-                f'print(m[p.name], str(p))\n'
+                f'#!/usr/bin/env python3\nimport hashlib, sys\nfrom pathlib import Path\n'
+                f'm = {immut_map!r}\np = Path(sys.argv[1])\n'
+                f'h = m.get(p.name, hashlib.sha256(p.read_bytes()).hexdigest())\n'
+                f'print(h, str(p))\n'
             )
             (r / 'bin/helper').write_text('#!/bin/sh\nprintf "R8Q_BLOCK_IO_DIRECT_V1\\n"\n')
             for tool in ('mount', 'umount', 'sha256sum', 'helper'):
@@ -184,7 +186,7 @@ class Tests(unittest.TestCase):
                 capture_output=True, text=True, timeout=15,
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn('G780G Vendor IPA will sync', res.stdout)
+            self.assertIn('device APNHLOS IPA will sync into Vendor', res.stdout)
             self.assertFalse((r / 'work').exists())
 
 

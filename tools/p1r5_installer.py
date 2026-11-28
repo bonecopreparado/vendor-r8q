@@ -1,22 +1,30 @@
-"""Specialize the full-ROM writer for baked R2 firmware, G780G/G781B APNHLOS sync and direct readback."""
+"""Specialize the full-ROM writer for baked R2 firmware, dynamic r8q APNHLOS sync and direct readback."""
 from pathlib import Path
 from package_vendor_security import profile
 
-# Verified SM-G780G (G780GXXSHEYJ1) APNHLOS IPA hashes from TheMuppets r8q/sm8250-common.
-# Immutable code segments ipa_fws.b00/b02/b03/b04 are byte-identical to G781BXXSIHYJ2.
-G780G_EYJ1_STOCK = (
-    ('ipa_fws.b01', '927354814bdad5f3e2a5f4bdfcea90cebb501af4c8c6a91563cd3d4d645d8a90'),
-    ('ipa_fws.mdt', 'ad259724b647ab1c3eb5c45bcd282206bfb552a8f0274adb586cbea9e560becf'),
-    ('ipa_uc.b00', 'e5e337f396e3d27e4ecf6306c1edd5268a9f58f4c89476f5c39d15b39bb52214'),
-    ('ipa_uc.b01', '304cf15fbecf6f97530b78961bf8cf203aa81fdef9b3cd0637a6f34fe0998cf7'),
-    ('ipa_uc.b02', '546ba47b9407b94a866d12c526d5343d88a6e8cb6b8039664b7b88f2ff5a9668'),
-    ('ipa_uc.mdt', '44334668c52393d6050942876fde275bc623db195ce84365ab50177f36ec7951'),
+# Immutable Qualcomm SM8250 IPA code segments (byte-identical across G781B and G780G revisions).
+IMMUTABLE_IPA_SEGMENTS = (
+    ('ipa_fws.b00', '6140bd155996ed6134a8d2403ae1f911554a2dfee71b82568bff5bbf90d84c22'),
+    ('ipa_fws.b02', '75042a4ebd0835080c016bb9e22be738db863005bfbd57e230f654122e9ec1e1'),
+    ('ipa_fws.b03', '14024088f436ebd24b097cb113b2177e12c939efdac0211d560c7cc498611507'),
+    ('ipa_fws.b04', '08a996d4efe3ac0d4e4d8948d2a6bcc24fda5138c2e196f9568245fbafee62a3'),
+)
+
+# Per-firmware signed IPA files synced from read-only APNHLOS when device firmware != baked G781BXXSIHYJ2.
+SYNC_IPA_FILES = (
+    ('ipa_fws.b01', 4096),
+    ('ipa_fws.mdt', 4096),
+    ('ipa_uc.b00', 100),
+    ('ipa_uc.b01', 4096),
+    ('ipa_uc.b02', 4096),
+    ('ipa_uc.mdt', 4096),
 )
 
 
 def upgrade(script):
     rows='\n'.join(r['name']+' '+r['sha256']for r in profile()['stock'])
-    rows_g780g='\n'.join(name+' '+digest for name,digest in G780G_EYJ1_STOCK)
+    rows_immut='\n'.join(name+' '+digest for name,digest in IMMUTABLE_IPA_SEGMENTS)
+    rows_sync='\n'.join(name+' '+str(min_bytes) for name,min_bytes in SYNC_IPA_FILES)
     anchor='ui_print "Single ZIP: native 64-bit stored-member reader is ready."\n'
     if script.count(anchor)!=1:raise ValueError('Native bootstrap anchor changed')
     guard='''STOCK_MOUNTED=0
@@ -31,7 +39,7 @@ p1r5_cleanup() {
     if [ "$STOCK_MOUNTED" = 1 ]; then
         umount "$WORK/stock-fw" || { ui_print "ERROR: temporary read-only firmware mount could not be released."; result=1; }
     fi
-    for name in zipread probe flush-check payload.rows stock.rows stock-g780g.rows direct-probe; do rm -f "$WORK/$name" || result=1; done
+    for name in zipread probe flush-check payload.rows stock.rows immut.rows sync.spec apnhlos-sync.rows direct-probe; do rm -f "$WORK/$name" || result=1; done
     if [ -d "$WORK/apnhlos-sync" ]; then rm -rf "$WORK/apnhlos-sync" || result=1; fi
     if [ -d "$WORK/vendor-sync" ]; then rmdir "$WORK/vendor-sync" 2>/dev/null || result=1; fi
     if [ -d "$WORK/stock-fw" ]; then rmdir "$WORK/stock-fw" 2>/dev/null || result=1; fi
@@ -52,7 +60,8 @@ set -- $stock_row
 [ "$#" -eq 3 ] && [ "$(readlink -f "$1")" = "$APNHLOS_REAL" ] && [ "$2" = vfat ] || abort "Unexpected firmware mount. Nothing was written."
 case ",$3," in *,ro,*) ;; *) abort "Stock firmware must remain read-only. Nothing was written.";; esac
 printf '%s\n' '@@STOCK@@' > "$WORK/stock.rows"
-printf '%s\n' '@@STOCK_G780G@@' > "$WORK/stock-g780g.rows"
+printf '%s\n' '@@IMMUT@@' > "$WORK/immut.rows"
+printf '%s\n' '@@SYNC@@' > "$WORK/sync.spec"
 check_stock_profile() {
     rows_file="$1"
     MISMATCH_FILE=""
@@ -72,22 +81,29 @@ check_stock_profile() {
 if check_stock_profile "$WORK/stock.rows"; then
     IPA_SYNC_NEEDED=0
     IPA_PROFILE_NOTE="R2 is already baked into Vendor."
-elif check_stock_profile "$WORK/stock-g780g.rows"; then
+elif check_stock_profile "$WORK/immut.rows"; then
     IPA_SYNC_NEEDED=1
-    IPA_PROFILE_NOTE="G780G Vendor IPA will sync from read-only APNHLOS."
-    mkdir "$WORK/apnhlos-sync" || abort "Cannot stage G780G stock firmware. Nothing was written."
-    while read -r file expected; do
-        cp "$WORK/stock-fw/image/$file" "$WORK/apnhlos-sync/$file" || abort "Cannot stage stock firmware: $file. Nothing was written."
+    IPA_PROFILE_NOTE="device APNHLOS IPA will sync into Vendor after Super write."
+    mkdir "$WORK/apnhlos-sync" || abort "Cannot stage device stock firmware. Nothing was written."
+    : > "$WORK/apnhlos-sync.rows"
+    while read -r file min_bytes; do
+        stock_path=$WORK/stock-fw/image/$file
+        [ -f "$stock_path" ] && [ ! -L "$stock_path" ] || abort "Missing stock firmware: $file. Nothing was written."
+        fsize="$(wc -c < "$stock_path")" || abort "Cannot size stock firmware: $file. Nothing was written."
+        [ "$fsize" -ge "$min_bytes" ] || abort "Stock firmware differs: $file (invalid size $fsize). Nothing was written; send recovery.log."
+        actual="$(sha256sum "$stock_path" | awk '{print $1}')" || abort "Cannot hash stock firmware: $file. Nothing was written."
+        cp "$stock_path" "$WORK/apnhlos-sync/$file" || abort "Cannot stage stock firmware: $file. Nothing was written."
         staged_sha="$(sha256sum "$WORK/apnhlos-sync/$file" | awk '{print $1}')" || abort "Cannot verify staged firmware: $file. Nothing was written."
-        [ "$staged_sha" = "$expected" ] || abort "Staged stock firmware differs: $file. Nothing was written."
-    done < "$WORK/stock-g780g.rows"
+        [ "$staged_sha" = "$actual" ] || abort "Staged stock firmware differs: $file. Nothing was written."
+        printf '%s %s\n' "$file" "$actual" >> "$WORK/apnhlos-sync.rows"
+    done < "$WORK/sync.spec"
 else
     abort "Stock firmware differs: $MISMATCH_FILE ($MISMATCH_ACTUAL). Nothing was written; send recovery.log."
 fi
 umount "$WORK/stock-fw" || abort "Cannot release firmware preflight mount. Nothing was written."
 STOCK_MOUNTED=0
 ui_print "P1r5: Samsung firmware profile matches; $IPA_PROFILE_NOTE"
-'''.replace('@@STOCK@@',rows).replace('@@STOCK_G780G@@',rows_g780g)
+'''.replace('@@STOCK@@',rows).replace('@@IMMUT@@',rows_immut).replace('@@SYNC@@',rows_sync)
     script=script.replace(anchor,anchor+guard)
     start=script.index('verify_written() (')
     end=script.index('# Resolve target devices through sysfs',start)
@@ -131,7 +147,7 @@ super_real="$(readlink -f "$SUPER")" || abort "Cannot resolve Super after writin
 prefix_after="$("$ZIPREAD" --read-block "$super_real" 0 4096 | hash_stream)" || abort "Cannot reread preserved Super prefix."
 [ "${prefix_after%% *}" = "$prefix_before" ] || abort "Super prefix changed; restore the base."
 if [ "$IPA_SYNC_NEEDED" = 1 ]; then
-    ui_print "P1r5: Syncing verified G780G stock IPA firmware into logical Vendor..."
+    ui_print "P1r5: Syncing device APNHLOS IPA firmware into logical Vendor..."
     VENDOR_DM=""
     for dm_name in /sys/block/dm-*/dm/name; do
         [ -r "$dm_name" ] || continue
@@ -141,23 +157,23 @@ if [ "$IPA_SYNC_NEEDED" = 1 ]; then
         fi
     done
     [ -n "$VENDOR_DM" ] || [ ! -e /dev/block/mapper/vendor ] || VENDOR_DM="$(readlink -f /dev/block/mapper/vendor)"
-    [ -n "$VENDOR_DM" ] && [ -b "$VENDOR_DM" ] || abort "Cannot locate logical Vendor block device for G780G IPA sync."
-    mkdir "$WORK/vendor-sync" || abort "Cannot create temporary Vendor mount for G780G IPA sync."
-    mount -t ext4 -o rw "$VENDOR_DM" "$WORK/vendor-sync" || abort "Cannot mount logical Vendor for G780G IPA sync."
+    [ -n "$VENDOR_DM" ] && [ -b "$VENDOR_DM" ] || abort "Cannot locate logical Vendor block device for APNHLOS IPA sync."
+    mkdir "$WORK/vendor-sync" || abort "Cannot create temporary Vendor mount for APNHLOS IPA sync."
+    mount -t ext4 -o rw "$VENDOR_DM" "$WORK/vendor-sync" || abort "Cannot mount logical Vendor for APNHLOS IPA sync."
     VENDOR_SYNC_MOUNTED=1
     while read -r file expected; do
         dest="$WORK/vendor-sync/firmware/$file"
-        cp "$WORK/apnhlos-sync/$file" "$dest" || abort "Cannot write G780G IPA firmware: $file."
-        chmod 0644 "$dest" || abort "Cannot chmod G780G IPA firmware: $file."
+        cp "$WORK/apnhlos-sync/$file" "$dest" || abort "Cannot write APNHLOS IPA firmware: $file."
+        chmod 0644 "$dest" || abort "Cannot chmod APNHLOS IPA firmware: $file."
         chown 0:0 "$dest" 2>/dev/null || true
         chcon u:object_r:vendor_firmware_file:s0 "$dest" 2>/dev/null || true
-        actual="$(sha256sum "$dest" | awk '{print $1}')" || abort "Cannot verify written G780G IPA firmware: $file."
-        [ "$actual" = "$expected" ] || abort "Written G780G IPA firmware hash differs: $file."
-    done < "$WORK/stock-g780g.rows"
+        actual="$(sha256sum "$dest" | awk '{print $1}')" || abort "Cannot verify written APNHLOS IPA firmware: $file."
+        [ "$actual" = "$expected" ] || abort "Written APNHLOS IPA firmware hash differs: $file."
+    done < "$WORK/apnhlos-sync.rows"
     sync
-    umount "$WORK/vendor-sync" || abort "Cannot unmount logical Vendor after G780G IPA sync."
+    umount "$WORK/vendor-sync" || abort "Cannot unmount logical Vendor after APNHLOS IPA sync."
     VENDOR_SYNC_MOUNTED=0
-    ui_print "P1r5: Verified G780G IPA firmware synced to Vendor."
+    ui_print "P1r5: Device APNHLOS IPA firmware synced to Vendor."
 fi'''
     if script.count(old)!=1:raise ValueError('Super prefix readback anchor differs')
     return script.replace(old,new)
