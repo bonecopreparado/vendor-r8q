@@ -28,7 +28,7 @@ GATEKEEPER_ORIGINAL_SHA = 'b1ce07db8ddb55ffc9014b46e8c36c8bc6154d14b813eba94a7e3
 CRYPTO = '/lib64/libcrypto-v33.so'
 LIBION64 = '/lib64/libion.so'
 LIBION32 = '/lib/libion.so'
-LIBION_ALLOWED_DEPS = frozenset({'liblog.so', 'libc.so', 'libm.so', 'libdl.so'})
+LIBION_ALLOWED_DEPS = frozenset({'liblog.so', 'libc++.so', 'libc.so', 'libm.so', 'libdl.so'})
 LIBION_REQUIRED_EXPORTS = frozenset({'ion_open', 'ion_close', 'ion_alloc_fd'})
 # path, original vendor SHA (None for a new file), official payload SHA (None = verified via OTA+ABI)
 FILES = (
@@ -194,7 +194,10 @@ def stage(plans, archive, reader, erofs):
             if ('liblog.so' not in ion_deps
                 or not set(ion_deps) <= LIBION_ALLOWED_DEPS
                 or not LIBION_REQUIRED_EXPORTS <= ion_exports):
-                raise ValueError('Unexpected legacy libion ABI/dependencies: ' + path)
+                raise ValueError(
+                    f'Unexpected legacy libion ABI/dependencies: {path} '
+                    f'deps={ion_deps} missing={sorted(LIBION_REQUIRED_EXPORTS - ion_exports)}'
+                )
             actual_sha = sha(data)
             local[path] = data
             metadata_sources[path] = meta_src
