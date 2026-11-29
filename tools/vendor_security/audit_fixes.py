@@ -14,6 +14,12 @@ Addresses confirmed bootblockers and hardening issues:
   daemons, fix /vendor/{build,default}.prop mode 0600->0644, fix 12 GiB ZRAM
   typo in fstab.ramplus, remove stray '*/' in ueventd.rc, remove ColorOS
   brightness_sync, and remove Broadcom Wi-Fi APEX on QCA6390.
+- F-19/F-20: Repair /odm/etc (especially /odm/etc/vintf/manifest and
+  /odm/etc/vintf/manifest.xml) SELinux labels from vendor_file to
+  vendor_configs_file so libvintf/hwservicemanager/keystore2 do not hit EACCES
+  and discard the device VINTF manifest, and add missing firmware_file dir/lnk
+  (and gatekeeper file) SELinux rules in /vendor/etc/selinux/vendor_sepolicy.cil
+  so hal_keymaster_default / gatekeeper / HALs can traverse /vendor/firmware_mnt.
 """
 import copy
 import hashlib
@@ -132,6 +138,35 @@ VENDOR_CAPABILITIES = {
     '/bin/loc_launcher': (CAP_SETGID, CAP_SETUID),
     '/bin/hw/android.hardware.bluetooth@1.0-service-qti': (CAP_NET_ADMIN, CAP_BLOCK_SUSPEND),
 }
+
+# Vendor HAL domains that load TAs/firmware from /vendor/firmware_mnt/image
+# (mounted with context=u:object_r:firmware_file:s0) but lack firmware_file:dir
+# traversal rules in vendor_sepolicy.cil when paired with HyperOS 4 plat_sepolicy.
+FIRMWARE_FILE_DIR_DOMAINS = (
+    'digital_tv_fullseg',
+    'hal_drm_default',
+    'hal_fingerprint_default',
+    'hal_gatekeeper_default',
+    'hal_graphics_composer_default',
+    'hal_keymaster_default',
+    'hal_wifi_supplicant_default',
+    'per_proxy_helper',
+    'rild',
+    'vendor_hal_gatekeeper_qti',
+)
+
+# Gatekeeper HALs also need firmware_file:file read rules to load gatekeeper TA.
+FIRMWARE_FILE_FULL_DOMAINS = (
+    'hal_gatekeeper_default',
+    'vendor_hal_gatekeeper_qti',
+)
+
+ODM_CONFIGS_LABEL = 'u:object_r:vendor_configs_file:s0'
+ODM_REQUIRED_VINTF_PATHS = (
+    '/etc/vintf/manifest',
+    '/etc/vintf/manifest.xml',
+)
+
 
 
 def sha(data):
@@ -260,6 +295,34 @@ def add_bpf_override(raw_bytes):
     return text.encode('utf-8')
 
 
+def patch_vendor_sepolicy_cil(raw_bytes):
+    """Grant missing firmware_file dir/lnk (and gatekeeper file) rules in vendor_sepolicy.cil."""
+    text = raw_bytes.decode('utf-8')
+    if '(type firmware_file)' not in text:
+        raise ValueError('Expected firmware_file type declaration in vendor_sepolicy.cil')
+    existing = set(text.splitlines())
+    additions = []
+    for domain in FIRMWARE_FILE_DIR_DOMAINS:
+        if f'(type {domain})' not in text:
+            raise ValueError(f'Expected domain type declaration in vendor_sepolicy.cil: {domain}')
+        dir_rule = f'(allow {domain} firmware_file (dir (ioctl read getattr lock open watch watch_reads search)))'
+        lnk_rule = f'(allow {domain} firmware_file (lnk_file (ioctl read getattr lock map open watch watch_reads)))'
+        if dir_rule not in existing:
+            additions.append(dir_rule)
+        if domain in FIRMWARE_FILE_FULL_DOMAINS:
+            file_rule = f'(allow {domain} firmware_file (file (ioctl read getattr lock map open watch watch_reads)))'
+            if file_rule not in existing:
+                additions.append(file_rule)
+        if lnk_rule not in existing:
+            additions.append(lnk_rule)
+    if not additions:
+        return raw_bytes
+    if not text.endswith('\n'):
+        text += '\n'
+    text += '\n'.join(additions) + '\n'
+    return text.encode('utf-8')
+
+
 def _stage_replace(plans, plan, part, path, old_bytes, new_bytes):
     relative = f'candidate/{part}{path}'
     dest = plans / relative
@@ -302,6 +365,7 @@ def stage(plans, reader):
         ('/etc/fstab.qcom', unify_fstab_fbe2),
         ('/etc/fstab.ramplus', fix_fstab_ramplus),
         ('/ueventd.rc', fix_ueventd_rc),
+        ('/etc/selinux/vendor_sepolicy.cil', patch_vendor_sepolicy_cil),
     ):
         old = reader('vendor', path)
         new = transform(old)
@@ -449,3 +513,84 @@ def repair_vendor_metadata(image, source_sha256):
         before_sha256=source_sha256, after_sha256=after_sha,
         changes=changes, candidate_e2fsck=check, hardware_boot_confirmed=False,
     )
+
+
+def _walk_ext4_tree(fs, root_path):
+    """Yield canonical paths under root_path (inclusive) in breadth-first order."""
+    queue = [ext4.checked_path(root_path)]
+    seen = set()
+    while queue:
+        current = queue.pop(0)
+        if current in seen:
+            continue
+        seen.add(current)
+        meta = fs.stat(current)
+        yield current, meta
+        if meta['type'] != 'directory':
+            continue
+        listing = fs.command('ls -p ' + current).decode(errors='replace')
+        children = []
+        for line in listing.splitlines():
+            parts = line.split('/')
+            if len(parts) < 6:
+                continue
+            name = parts[5]
+            if name in ('', '.', '..'):
+                continue
+            child = ('/' if current == '/' else current + '/') + name
+            children.append(child)
+        for child in sorted(children):
+            queue.append(child)
+
+
+def _decode_selinux_label(meta):
+    raw = bytes.fromhex(meta['xattrs'].get('security.selinux', ''))
+    return raw.rstrip(b'\0').decode('ascii') if raw else ''
+
+
+def repair_odm_metadata(image, source_sha256):
+    """Repair mislabeled /odm/etc entries (vendor_file -> vendor_configs_file) on odm.img."""
+    image = Path(image)
+    if image.is_symlink() or not image.is_file() or ext4.sha_file(image) != source_sha256:
+        raise ValueError('ODM image missing or SHA-256 differs before metadata repair')
+    fixed = image.with_name('odm-metadata-hardened.img')
+    target_hex = (ODM_CONFIGS_LABEL.encode('ascii') + b'\0').hex()
+    changes = []
+    with tempfile.TemporaryDirectory(prefix='r8q-odm-meta-') as tmp:
+        work = Path(tmp)
+        shutil.copyfile(image, fixed)
+        try:
+            fs = ext4.Ext4(fixed, work)
+            for path, meta in _walk_ext4_tree(fs, '/etc'):
+                if meta['type'] not in ('directory', 'regular'):
+                    continue
+                current_label = _decode_selinux_label(meta)
+                if current_label in (ODM_CONFIGS_LABEL, 'u:object_r:sepolicy_file:s0'):
+                    continue
+                expected = copy.deepcopy(meta)
+                expected['xattrs']['security.selinux'] = target_hex
+                fs.restore(path, expected)
+                if not ext4.metadata_equal(expected, fs.stat(path)):
+                    raise ValueError('Failed to repair SELinux label on odm:' + path)
+                changes.append(dict(
+                    path=path, kind='selinux_label',
+                    before=current_label, after=ODM_CONFIGS_LABEL,
+                ))
+            for required in ODM_REQUIRED_VINTF_PATHS:
+                verify_meta = fs.stat(required)
+                if _decode_selinux_label(verify_meta) != ODM_CONFIGS_LABEL:
+                    raise ValueError('Required ODM VINTF path does not have vendor_configs_file: ' + required)
+            check = ext4.fsck(fixed)
+            after_sha = ext4.sha_file(fixed)
+            with fixed.open('rb') as stream:
+                os.fsync(stream.fileno())
+            os.replace(fixed, image)
+        finally:
+            if fixed.exists():
+                fixed.unlink()
+    return dict(
+        status='ODM_METADATA_HARDENED_NOT_BOOT_TESTED',
+        before_sha256=source_sha256, after_sha256=after_sha,
+        changes=changes, candidate_e2fsck=check, hardware_boot_confirmed=False,
+    )
+

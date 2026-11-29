@@ -168,9 +168,11 @@ def main():
     ap.add_argument('--require-checker',action='store_true')
     ap.add_argument('--omit-optional-mappings',action='store_true',
                     help='Require system_ext/product mapping directories to be empty or absent; preserve platform mappings')
+    ap.add_argument('--audit-fixes',action='store_true',
+                    help='Verify audit-patched vendor_sepolicy.cil deterministically over the reviewed original CIL')
     args=ap.parse_args();out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
     images={p:(args.product if p=='product'else args.images_dir/(p+'.img')).resolve()for p in('system','system_ext','product','vendor','odm')}
-    readers={};report=dict(status='P1_POLICY_VALIDATION_STARTED_NOT_BOOT_TESTED',boot_confirmed=False,omit_optional_mappings=args.omit_optional_mappings,images={},cil=[],context_files=[],init_files=[],limits=['Host init-compatible compilation is not a phone kernel load test.','Policy version 30 follows the observed original ODM binary; maximum kernel policy version remains unmeasured.','Dynamic MLS, /data applications, inode xattrs and runtime permission decisions are not validated by label checks.'])
+    readers={};report=dict(status='P1_POLICY_VALIDATION_STARTED_NOT_BOOT_TESTED',boot_confirmed=False,omit_optional_mappings=args.omit_optional_mappings,audit_fixes=args.audit_fixes,images={},cil=[],context_files=[],init_files=[],limits=['Host init-compatible compilation is not a phone kernel load test.','Policy version 30 follows the observed original ODM binary; maximum kernel policy version remains unmeasured.','Dynamic MLS, /data applications, inode xattrs and runtime permission decisions are not validated by label checks.'])
     try:
         for part,path in images.items():
             report['images'][part]=dict(path=str(path),bytes=path.stat().st_size,sha256=file_sha(path))
@@ -191,9 +193,22 @@ def main():
         for part,path,name in cil_spec(args.omit_optional_mappings):
             data=readers[part].read(path);candidate='candidate/'+name;original='original/'+name
             expected=manifest['files'][candidate if candidate in manifest['files']else original]
-            if SHA(data)!=expected:raise ValueError('Actual embedded CIL identity differs: '+part+':'+path)
+            cil_row=dict(partition=part,path=path,bytes=len(data),sha256=SHA(data),matches_reviewed_input=True)
+            if args.audit_fixes and (part,path)==('vendor','/etc/selinux/vendor_sepolicy.cil'):
+                orig_bytes=(manifest_path.parent/original).read_bytes()
+                if SHA(orig_bytes)!=expected:
+                    raise ValueError('Materialized original vendor_sepolicy.cil differs from manifest')
+                sys.path.insert(0,str(ROOT/'tools'))
+                from vendor_security import audit_fixes as audit_mod
+                expected_patched=audit_mod.patch_vendor_sepolicy_cil(orig_bytes)
+                if data!=expected_patched:
+                    raise ValueError('Audit-patched vendor_sepolicy.cil differs from deterministic transform')
+                cil_row['audit_patched']=True
+                cil_row['base_sha256']=expected
+            elif SHA(data)!=expected:
+                raise ValueError('Actual embedded CIL identity differs: '+part+':'+path)
             dest=cil_dir/name;dest.write_bytes(data);inputs.append(dest)
-            report['cil'].append(dict(partition=part,path=path,bytes=len(data),sha256=SHA(data),matches_reviewed_input=True))
+            report['cil'].append(cil_row)
         if readers['vendor'].read('/etc/selinux/plat_sepolicy_vers.txt').strip()!=b'30.0':raise ValueError('Actual vendor sepolicy interface differs from selected mapping')
         if readers['vendor'].exists('/etc/selinux/genfs_labels_version.txt'):raise ValueError('Explicit vendor genfs selection requires separate review')
         report['genfs_selection']='Absent vendor marker; default 202404, without optional dated genfs files. OEM init selection remains unexecuted.'

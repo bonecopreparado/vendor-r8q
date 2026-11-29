@@ -64,15 +64,34 @@ def verify_named_file(path, expected_sha, expected_size=None):
         raise ValueError('Input hash differs: '+str(path))
 
 
-def repair_rebuilt_vendor_labels(image, work):
+def repair_rebuilt_vendor_labels(image, work, audit_fixes=False):
     """Chain the content/tree proof to an independently checked metadata repair."""
+    import copy
+    import package_vendor_security as package
     from vendor_security.image_labels import repair
     image, work = Path(image), Path(work)
     original_report = work/'vendor-build.json'
     before = json.loads(original_report.read_text())['output_sha256']
     verify_named_file(image, before)
+    targets = None
+    if audit_fixes:
+        audit_report = json.loads((work/'audit-fixes.json').read_text())
+        cil_rows = [r for r in audit_report.get('vendor', [])
+                    if r.get('op') == 'replace' and r.get('path') == '/etc/selinux/vendor_sepolicy.cil']
+        if len(cil_rows) != 1:
+            raise ValueError('Expected audit-patched vendor_sepolicy.cil entry in audit-fixes.json')
+        targets = copy.deepcopy(package.profile()['labels'])
+        matched = 0
+        for spec in targets:
+            if spec['path'] == 'etc/selinux/vendor_sepolicy.cil':
+                if spec['sha256'] != cil_rows[0]['old_sha256']:
+                    raise ValueError('Audit vendor_sepolicy.cil base SHA256 differs from pinned profile')
+                spec['sha256'] = cil_rows[0]['sha256']
+                matched += 1
+        if matched != 1:
+            raise ValueError('Expected vendor_sepolicy.cil target in vendor_security/profile.json')
     fixed = image.with_name('vendor-security-labels-fixed.img')
-    result = repair(image, fixed, before)
+    result = repair(image, fixed, before, targets=targets)
     # Only the just-built intermediate is replaced; extracted source images
     # and the original content/tree proof remain preserved.
     os.replace(fixed, image)
@@ -318,12 +337,17 @@ def main():
             '--plan',plans/(part+'-plan.json'),'--output',out/(part+'.img'),'--report',report)
         run('tools/verify_ext4_tree_diff.py','--before',ROOT/'extracted/r8q'/(part+'.img'),
             '--after',out/(part+'.img'),'--build-report',report,'--report',WORK/(part+'-tree-diff.json'))
-    vendor_label_repair = repair_rebuilt_vendor_labels(out/'vendor.img', WORK) if build_label in ('P1r4','P1r5') else None
+    vendor_label_repair = repair_rebuilt_vendor_labels(out/'vendor.img', WORK, audit_fixes=args.audit_fixes) if build_label in ('P1r4','P1r5') else None
     if args.audit_fixes and vendor_label_repair is not None:
         from vendor_security import audit_fixes
         meta_repair = audit_fixes.repair_vendor_metadata(out/'vendor.img', vendor_label_repair['candidate_sha256'])
         vendor_label_repair['candidate_sha256'] = meta_repair['after_sha256']
         write_json(WORK/'vendor-metadata-repair.json', meta_repair)
+    if args.audit_fixes:
+        from vendor_security import audit_fixes
+        odm_before = json.loads((WORK/'odm-build.json').read_text())['output_sha256']
+        odm_meta_repair = audit_fixes.repair_odm_metadata(out/'odm.img', odm_before)
+        write_json(WORK/'odm-metadata-repair.json', odm_meta_repair)
     vendor_firmware=None
     if build_label=='P1r5':
         from vendor_security.full_rom import inspect
@@ -332,8 +356,9 @@ def main():
             raise ValueError('Firmware proof is not bound to the repaired Vendor')
         write_json(WORK/'vendor-firmware.json',vendor_firmware)
     product=out/'product.img' if args.omit_optional_mappings else ROOT/'extracted/hyperos/product.img'
+    policy_args = list(variant_args) + (['--audit-fixes'] if args.audit_fixes else [])
     run('tools/verify_p1_policy.py','--checker',ROOT/'build/check-contexts','--require-checker',
-        '--product',product,'--output',WORK/'policy',*variant_args)
+        '--product',product,'--output',WORK/'policy',*policy_args)
     policy=json.loads((WORK/'policy/result.json').read_text())
     if policy['status']!='ACTUAL_P1_CIL_CAPABILITIES_AND_CONTEXTS_PASSED_HOST_ONLY' or policy['contexts']['invalid']:
         raise ValueError('Actual rebuilt policy/context checks did not pass')

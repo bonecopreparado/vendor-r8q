@@ -136,8 +136,14 @@ jobs:
               b'u:object_r:hal_keymaster_default_exec:s0'.hex())
           audit = json.loads((reports / 'audit-fixes.json').read_text())
           assert audit['status'] == 'AUDIT_FIXES_STAGED_NOT_BOOT_TESTED'
+          assert any(r['op'] == 'replace' and r['path'] == '/etc/selinux/vendor_sepolicy.cil' for r in audit['vendor'])
           meta = json.loads((reports / 'vendor-metadata-repair.json').read_text())
           assert meta['status'] == 'VENDOR_METADATA_HARDENED_NOT_BOOT_TESTED' and meta['changes']
+          odm_meta = json.loads((reports / 'odm-metadata-repair.json').read_text())
+          assert odm_meta['status'] == 'ODM_METADATA_HARDENED_NOT_BOOT_TESTED'
+          repaired_odm = {c['path']: c['after'] for c in odm_meta['changes']}
+          assert repaired_odm.get('/etc/vintf/manifest') == 'u:object_r:vendor_configs_file:s0'
+          assert repaired_odm.get('/etc/vintf/manifest.xml') == 'u:object_r:vendor_configs_file:s0'
           import io, zipfile
           with zipfile.ZipFile(Path('output')/os.environ['ZIP_NAME']) as z:
               manifest=json.loads(z.read('P1-MANIFEST.json'))

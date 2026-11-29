@@ -189,6 +189,75 @@ class Tests(unittest.TestCase):
             self.assertIn('device APNHLOS IPA will sync into Vendor', res.stdout)
             self.assertFalse((r / 'work').exists())
 
+    def test_patch_vendor_sepolicy_cil_adds_firmware_file_dir_and_gatekeeper_rules(self):
+        lines = ['(type firmware_file)'] + [f'(type {d})' for d in audit_fixes.FIRMWARE_FILE_DIR_DOMAINS]
+        lines.append('(allow hal_keymaster_default firmware_file (file (ioctl read getattr lock map open watch watch_reads)))')
+        raw = ('\n'.join(lines) + '\n').encode('utf-8')
+        patched = audit_fixes.patch_vendor_sepolicy_cil(raw)
+        text = patched.decode('utf-8')
+        self.assertIn(
+            '(allow hal_keymaster_default firmware_file (dir (ioctl read getattr lock open watch watch_reads search)))',
+            text,
+        )
+        self.assertIn(
+            '(allow hal_gatekeeper_default firmware_file (dir (ioctl read getattr lock open watch watch_reads search)))',
+            text,
+        )
+        self.assertIn(
+            '(allow hal_gatekeeper_default firmware_file (file (ioctl read getattr lock map open watch watch_reads)))',
+            text,
+        )
+        self.assertIn(
+            '(allow vendor_hal_gatekeeper_qti firmware_file (file (ioctl read getattr lock map open watch watch_reads)))',
+            text,
+        )
+        # Idempotent on second call
+        self.assertEqual(audit_fixes.patch_vendor_sepolicy_cil(patched), patched)
+
+    def test_repair_odm_metadata_fixes_vintf_and_etc_selinux_labels(self):
+        mke2fs = shutil.which('mke2fs') or shutil.which('mkfs.ext4')
+        debugfs = shutil.which('debugfs')
+        if not mke2fs or not debugfs:
+            self.skipTest('mke2fs/debugfs unavailable')
+        with tempfile.TemporaryDirectory(prefix='r8q-odm-label-test-') as tmp:
+            root = Path(tmp)
+            src = root / 'tree'
+            (src / 'etc/vintf/manifest').mkdir(parents=True)
+            (src / 'etc/init').mkdir(parents=True)
+            (src / 'etc/vintf/manifest.xml').write_text(audit_fixes.CLEAN_ODM_MANIFEST)
+            (src / 'etc/build.prop').write_text(audit_fixes.CLEAN_ODM_BUILD_PROP)
+            img = root / 'odm.img'
+            with img.open('wb') as f:
+                f.truncate(2 * 1024 * 1024)
+            subprocess.run([mke2fs, '-q', '-t', 'ext4', '-d', str(src), str(img)], check=True)
+            vendor_file_hex = (b'u:object_r:vendor_file:s0\0').hex()
+            configs_file_hex = (b'u:object_r:vendor_configs_file:s0\0').hex()
+            vf_blob = root / 'vf.bin'
+            cf_blob = root / 'cf.bin'
+            vf_blob.write_bytes(bytes.fromhex(vendor_file_hex))
+            cf_blob.write_bytes(bytes.fromhex(configs_file_hex))
+            for p, blob in (
+                ('/etc', cf_blob),
+                ('/etc/vintf', cf_blob),
+                ('/etc/build.prop', cf_blob),
+                ('/etc/vintf/manifest', vf_blob),
+                ('/etc/vintf/manifest.xml', vf_blob),
+                ('/etc/init', vf_blob),
+            ):
+                subprocess.run([debugfs, '-w', '-R', f'ea_set -f {blob} {p} security.selinux', str(img)], check=True, capture_output=True)
+            before_sha = hashlib.sha256(img.read_bytes()).hexdigest()
+            result = audit_fixes.repair_odm_metadata(img, before_sha)
+            self.assertEqual(result['status'], 'ODM_METADATA_HARDENED_NOT_BOOT_TESTED')
+            repaired = {c['path']: c for c in result['changes']}
+            self.assertIn('/etc/vintf/manifest', repaired)
+            self.assertIn('/etc/vintf/manifest.xml', repaired)
+            self.assertIn('/etc/init', repaired)
+            self.assertNotIn('/etc/build.prop', repaired)
+            self.assertEqual(repaired['/etc/vintf/manifest.xml']['after'], audit_fixes.ODM_CONFIGS_LABEL)
+            # Second pass is a no-op
+            second = audit_fixes.repair_odm_metadata(img, result['after_sha256'])
+            self.assertEqual(second['changes'], [])
+
 
 if __name__ == '__main__':
     unittest.main()
