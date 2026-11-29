@@ -297,17 +297,55 @@ def strip_brightness_sync(raw_bytes):
     updated, count = pattern.subn('\n# Removed incompatible ColorOS brightness_sync service.\n', text)
     if count != 1:
         raise ValueError(f'Expected 1 brightness_sync service block in init.qcom.rc, found {count}')
+    if 'setprop sys.usb.config mtp,adb' not in updated:
+        if not updated.endswith('\n'):
+            updated += '\n'
+        updated += (
+            '\n# Bring-up: keep ADB enabled on boot for live logcat during SetupWizard\n'
+            'on property:sys.boot_completed=1\n'
+            '    setprop persist.sys.usb.config mtp,adb\n'
+            '    setprop sys.usb.config mtp,adb\n'
+        )
     return updated.encode('utf-8')
+
+
+def patch_vendor_build_prop(raw_bytes):
+    """Force SkiaGL instead of Vulkan HWUI/RenderEngine on Adreno 650 + Android 17."""
+    text = raw_bytes.decode('utf-8')
+    if re.search(r'^ro\.hwui\.use_vulkan=.*$', text, flags=re.M):
+        text = re.sub(r'^ro\.hwui\.use_vulkan=.*$', 'ro.hwui.use_vulkan=false', text, count=1, flags=re.M)
+    else:
+        if not text.endswith('\n'):
+            text += '\n'
+        text += 'ro.hwui.use_vulkan=false\n'
+    if not text.endswith('\n'):
+        text += '\n'
+    for key, val in (
+        ('debug.hwui.renderer', 'skiagl'),
+        ('debug.renderengine.backend', 'skiaglthreaded'),
+    ):
+        if re.search(rf'^{re.escape(key)}=.*$', text, flags=re.M):
+            text = re.sub(rf'^{re.escape(key)}=.*$', f'{key}={val}', text, count=1, flags=re.M)
+        else:
+            text += f'{key}={val}\n'
+    return text.encode('utf-8')
 
 
 def add_bpf_override(raw_bytes):
     text = raw_bytes.decode('utf-8')
-    if 'ro.bpf.kver_override=' in text:
-        return raw_bytes
     if not text.endswith('\n'):
         text += '\n'
-    text += '# Android 17 bpfloader compatibility for SM8250 kernel 4.19.325 (LineageOS r8q parity)\n'
-    text += 'ro.bpf.kver_override=5.10.239\n'
+    if 'ro.bpf.kver_override=' not in text:
+        text += '# Android 17 bpfloader compatibility for SM8250 kernel 4.19.325 (LineageOS r8q parity)\n'
+        text += 'ro.bpf.kver_override=5.10.239\n'
+    for key, val in (
+        ('ro.adb.secure', '0'),
+        ('persist.sys.usb.config', 'mtp,adb'),
+    ):
+        if re.search(rf'^{re.escape(key)}=.*$', text, flags=re.M):
+            text = re.sub(rf'^{re.escape(key)}=.*$', f'{key}={val}', text, count=1, flags=re.M)
+        else:
+            text += f'{key}={val}\n'
     return text.encode('utf-8')
 
 
@@ -401,6 +439,7 @@ def stage(plans, reader):
         summary['vendor'].append(dict(op='delete', path=path, old_sha256=sha(old)))
 
     for path, transform in (
+        ('/build.prop', patch_vendor_build_prop),
         ('/etc/vintf/manifest.xml', clean_vendor_manifest),
         ('/etc/fstab.qcom', unify_fstab_fbe2),
         ('/etc/fstab.ramplus', fix_fstab_ramplus),
