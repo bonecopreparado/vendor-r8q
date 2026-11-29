@@ -211,8 +211,24 @@ class Tests(unittest.TestCase):
             '(allow vendor_hal_gatekeeper_qti firmware_file (file (ioctl read getattr lock map open watch watch_reads)))',
             text,
         )
+        self.assertIn(
+            '(allow surfaceflinger_30_0 ion_device_30_0 (chr_file (ioctl read getattr lock map open watch watch_reads)))',
+            text,
+        )
+        self.assertIn(
+            '(allow hal_keymaster_default ion_device_30_0 (chr_file (ioctl read write getattr lock append map open watch watch_reads)))',
+            text,
+        )
         # Idempotent on second call
         self.assertEqual(audit_fixes.patch_vendor_sepolicy_cil(patched), patched)
+
+    def test_patch_vendor_file_contexts_restores_dev_ion_and_sphal_libion(self):
+        raw = b'/dev/ionfd2phys u:object_r:ion_device:s0\n'
+        patched = audit_fixes.patch_vendor_file_contexts(raw)
+        text = patched.decode('utf-8')
+        self.assertIn('/dev/ion\tu:object_r:ion_device:s0\n', text)
+        self.assertIn(r'/vendor/lib(64)?/libion\.so' + '\tu:object_r:same_process_hal_file:s0\n', text)
+        self.assertEqual(audit_fixes.patch_vendor_file_contexts(patched), patched)
 
     def test_repair_odm_metadata_fixes_vintf_and_etc_selinux_labels(self):
         mke2fs = shutil.which('mke2fs') or shutil.which('mkfs.ext4')

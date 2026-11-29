@@ -76,20 +76,26 @@ def repair_rebuilt_vendor_labels(image, work, audit_fixes=False):
     targets = None
     if audit_fixes:
         audit_report = json.loads((work/'audit-fixes.json').read_text())
-        cil_rows = [r for r in audit_report.get('vendor', [])
-                    if r.get('op') == 'replace' and r.get('path') == '/etc/selinux/vendor_sepolicy.cil']
-        if len(cil_rows) != 1:
-            raise ValueError('Expected audit-patched vendor_sepolicy.cil entry in audit-fixes.json')
+        audit_replacements = {
+            r['path'].lstrip('/'): r
+            for r in audit_report.get('vendor', [])
+            if r.get('op') == 'replace'
+        }
+        required_patched = ('etc/selinux/vendor_sepolicy.cil', 'etc/selinux/vendor_file_contexts')
+        for rel in required_patched:
+            if rel not in audit_replacements:
+                raise ValueError(f'Expected audit-patched /{rel} entry in audit-fixes.json')
         targets = copy.deepcopy(package.profile()['labels'])
-        matched = 0
+        matched = set()
         for spec in targets:
-            if spec['path'] == 'etc/selinux/vendor_sepolicy.cil':
-                if spec['sha256'] != cil_rows[0]['old_sha256']:
-                    raise ValueError('Audit vendor_sepolicy.cil base SHA256 differs from pinned profile')
-                spec['sha256'] = cil_rows[0]['sha256']
-                matched += 1
-        if matched != 1:
-            raise ValueError('Expected vendor_sepolicy.cil target in vendor_security/profile.json')
+            row = audit_replacements.get(spec['path'])
+            if row is not None:
+                if spec['sha256'] != row['old_sha256']:
+                    raise ValueError(f'Audit {spec["path"]} base SHA256 differs from pinned profile')
+                spec['sha256'] = row['sha256']
+                matched.add(spec['path'])
+        if not set(required_patched) <= matched:
+            raise ValueError('Expected vendor_sepolicy.cil and vendor_file_contexts targets in profile.json')
     fixed = image.with_name('vendor-security-labels-fixed.img')
     result = repair(image, fixed, before, targets=targets)
     # Only the just-built intermediate is replaced; extracted source images

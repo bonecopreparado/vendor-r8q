@@ -161,6 +161,22 @@ FIRMWARE_FILE_FULL_DOMAINS = (
     'vendor_hal_gatekeeper_qti',
 )
 
+# Android 17 removed legacy ION SELinux rules from plat_sepolicy; restore
+# LineageOS 24.0 libion parity for SM8250 kernel 4.19 /dev/ion consumers.
+ION_DEVICE_R_DOMAINS = (
+    'gpuservice_30_0',
+    'surfaceflinger_30_0',
+    'system_server_30_0',
+    'zygote_30_0',
+)
+ION_DEVICE_RW_DOMAINS = (
+    'adbd_30_0',
+    'hal_gatekeeper_default',
+    'hal_keymaster_default',
+    'tee_30_0',
+    'vendor_hal_gatekeeper_qti',
+)
+
 ODM_CONFIGS_LABEL = 'u:object_r:vendor_configs_file:s0'
 ODM_REQUIRED_VINTF_PATHS = (
     '/etc/vintf/manifest',
@@ -296,7 +312,7 @@ def add_bpf_override(raw_bytes):
 
 
 def patch_vendor_sepolicy_cil(raw_bytes):
-    """Grant missing firmware_file dir/lnk (and gatekeeper file) rules in vendor_sepolicy.cil."""
+    """Grant missing firmware_file dir/lnk (and gatekeeper file) plus Android 17 legacy ION rules."""
     text = raw_bytes.decode('utf-8')
     if '(type firmware_file)' not in text:
         raise ValueError('Expected firmware_file type declaration in vendor_sepolicy.cil')
@@ -315,6 +331,30 @@ def patch_vendor_sepolicy_cil(raw_bytes):
                 additions.append(file_rule)
         if lnk_rule not in existing:
             additions.append(lnk_rule)
+    for domain in ION_DEVICE_R_DOMAINS:
+        rule = f'(allow {domain} ion_device_30_0 (chr_file (ioctl read getattr lock map open watch watch_reads)))'
+        if rule not in existing:
+            additions.append(rule)
+    for domain in ION_DEVICE_RW_DOMAINS:
+        rule = f'(allow {domain} ion_device_30_0 (chr_file (ioctl read write getattr lock append map open watch watch_reads)))'
+        if rule not in existing:
+            additions.append(rule)
+    if not additions:
+        return raw_bytes
+    if not text.endswith('\n'):
+        text += '\n'
+    text += '\n'.join(additions) + '\n'
+    return text.encode('utf-8')
+
+
+def patch_vendor_file_contexts(raw_bytes):
+    """Restore /dev/ion ion_device label (removed in Android 17 plat_file_contexts) and sphal libion.so."""
+    text = raw_bytes.decode('utf-8')
+    additions = []
+    if not re.search(r'^/dev/ion\s+', text, flags=re.M):
+        additions.append('/dev/ion\tu:object_r:ion_device:s0')
+    if not re.search(r'^/vendor/lib\(64\)\?/libion\\\.so\s+', text, flags=re.M):
+        additions.append(r'/vendor/lib(64)?/libion\.so' + '\tu:object_r:same_process_hal_file:s0')
     if not additions:
         return raw_bytes
     if not text.endswith('\n'):
@@ -366,6 +406,7 @@ def stage(plans, reader):
         ('/etc/fstab.ramplus', fix_fstab_ramplus),
         ('/ueventd.rc', fix_ueventd_rc),
         ('/etc/selinux/vendor_sepolicy.cil', patch_vendor_sepolicy_cil),
+        ('/etc/selinux/vendor_file_contexts', patch_vendor_file_contexts),
     ):
         old = reader('vendor', path)
         new = transform(old)

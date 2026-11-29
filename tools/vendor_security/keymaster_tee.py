@@ -26,6 +26,10 @@ DEVICE = '/lib64/libskeymaster4device.so'
 GATEKEEPER = '/lib64/hw/gatekeeper.mdfpp.so'
 GATEKEEPER_ORIGINAL_SHA = 'b1ce07db8ddb55ffc9014b46e8c36c8bc6154d14b813eba94a7e34e02e989997'
 CRYPTO = '/lib64/libcrypto-v33.so'
+LIBION64 = '/lib64/libion.so'
+LIBION32 = '/lib/libion.so'
+LIBION_ALLOWED_DEPS = frozenset({'liblog.so', 'libc.so', 'libm.so', 'libdl.so'})
+LIBION_REQUIRED_EXPORTS = frozenset({'ion_open', 'ion_close', 'ion_alloc_fd'})
 # path, original vendor SHA (None for a new file), official payload SHA (None = verified via OTA+ABI)
 FILES = (
     (DEVICE, '88a56de610b1d663293329b1adff087fd22f272fa67a152f8e7fd5b50b2e32f9',
@@ -34,6 +38,10 @@ FILES = (
      'a37e1d1ba4094e4c2d16948a328750f37b85d3480bf0a88ca209a638e2826ffc'),
     (GATEKEEPER, GATEKEEPER_ORIGINAL_SHA, None),
     (CRYPTO, None, '1e61f1c75fdd40b3054eb18d45500eb204f46ec684598c97df659d06f9c0d4d6'),
+)
+LIBION_FILES = (
+    (LIBION64, b'\x7fELF\x02\x01', b'\xb7\x00', '/lib64/libgralloccore.so', '/system/lib64/libion.so'),
+    (LIBION32, b'\x7fELF\x01\x01', b'\x28\x00', '/lib/libgralloccore.so', '/system/lib/libion.so'),
 )
 
 
@@ -109,6 +117,8 @@ def stage(plans, archive, reader, erofs):
     plan = json.loads(plan_path.read_text())
     local = {}
     recorded_files = []
+    metadata_sources = {}
+    system_libion_files = []
     with tempfile.TemporaryDirectory(prefix='r8q-keymaster-') as temp:
         work = Path(temp)
         with zipfile.ZipFile(archive) as source:
@@ -143,6 +153,8 @@ def stage(plans, archive, reader, erofs):
             local[path] = data
             (work / Path(path).name).write_bytes(data)
             recorded_files.append((path, original, actual_sha))
+            if original is None:
+                metadata_sources[path] = HELPER
 
         def inspect(path, prefix=''):
             return elf(work / (prefix + Path(path).name))
@@ -165,6 +177,50 @@ def stage(plans, archive, reader, erofs):
             'sk_delete' not in inspect(CRYPTO)[2]):
             raise ValueError('Expected legacy crypto mismatch was not reproduced')
 
+        # Stage real legacy libion.so (kernel 4.19 /dev/ion) from the same verified LineageOS 24.0
+        # Vendor image because Android 17 replaced system libion.so with a no-op stub returning -1.
+        s_plan_path = plans / 'system-plan.json'
+        s_plan = json.loads(s_plan_path.read_text()) if s_plan_path.is_file() else None
+        for idx, (path, elf_ident, elf_machine, meta_src, sys_path) in enumerate(LIBION_FILES):
+            if any(row['path'] == path for row in plan['operations']):
+                raise ValueError('Vendor path already staged: ' + path)
+            data = subprocess.check_output([str(erofs), '--cat', '--path=' + path, str(work / 'vendor.img')],
+                                           timeout=30)
+            if data[:6] != elf_ident or data[18:20] != elf_machine or b'/dev/ion' not in data:
+                raise ValueError('Official legacy libion payload invalid or stubbed: ' + path)
+            probe = work / f'libion-{idx}.so'
+            probe.write_bytes(data)
+            ion_deps, _, ion_exports = elf(probe)
+            if ('liblog.so' not in ion_deps
+                or not set(ion_deps) <= LIBION_ALLOWED_DEPS
+                or not LIBION_REQUIRED_EXPORTS <= ion_exports):
+                raise ValueError('Unexpected legacy libion ABI/dependencies: ' + path)
+            actual_sha = sha(data)
+            local[path] = data
+            metadata_sources[path] = meta_src
+            recorded_files.append((path, None, actual_sha))
+            # If the Android 17 system image ships a stub libion.so, replace it too so
+            # both vendor/sphal and system namespaces get the real legacy implementation.
+            if s_plan is not None:
+                try:
+                    old_sys = reader('system', sys_path)
+                except (subprocess.CalledProcessError, ValueError, FileNotFoundError):
+                    old_sys = None
+                if old_sys is not None and b'/dev/ion' not in old_sys:
+                    if any(row['path'] == sys_path for row in s_plan['operations']):
+                        raise ValueError('System path already staged: ' + sys_path)
+                    rel_sys = 'candidate/system' + sys_path
+                    dest_sys = plans / rel_sys
+                    dest_sys.parent.mkdir(parents=True, exist_ok=True)
+                    dest_sys.write_bytes(data)
+                    s_plan['operations'].append(dict(
+                        op='replace', path=sys_path, old_sha256=sha(old_sys),
+                        source=rel_sys, sha256=actual_sha,
+                    ))
+                    system_libion_files.append(dict(path=sys_path, old_sha256=sha(old_sys), sha256=actual_sha))
+        if s_plan is not None and system_libion_files:
+            s_plan_path.write_text(json.dumps(s_plan, indent=2) + '\n')
+
     for path, original, digest in recorded_files:
         relative = 'candidate/vendor' + path
         destination = plans / relative
@@ -175,10 +231,12 @@ def stage(plans, archive, reader, erofs):
         if original:
             change.update(op='replace', old_sha256=original)
         else:
-            change.update(op='add', metadata_from=HELPER)
+            change.update(op='add', metadata_from=metadata_sources[path])
         plan['operations'].append(change)
     plan_path.write_text(json.dumps(plan, indent=2) + '\n')
     return dict(ota_sha256=OTA_SHA, vendor_sha256=VENDOR_SHA, resolved_legacy_symbol='sk_delete',
                 vndk30_native_service_preserved=True, gatekeeper_shimmed=True,
+                legacy_libion_staged=True,
+                system_libion_files=system_libion_files,
                 files=[dict(path=path, old_sha256=old, sha256=new) for path, old, new in recorded_files])
 
