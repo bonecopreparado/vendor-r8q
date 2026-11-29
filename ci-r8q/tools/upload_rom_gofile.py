@@ -52,24 +52,38 @@ def main():
     token=os.environ.get('GOFILE_TOKEN')
     if token and (len(token)>8192 or any(ord(c)<33 or ord(c)>126 for c in token)):
         raise ValueError('GOFILE_TOKEN format is invalid')
+    endpoints=(
+        'https://upload.gofile.io/uploadfile',
+        'https://upload-eu-par.gofile.io/uploadfile',
+        'https://upload-na-phx.gofile.io/uploadfile',
+        'https://upload-ap-sgp.gofile.io/uploadfile',
+    )
     with tempfile.TemporaryDirectory(prefix='p1-gofile-') as td:
         work=Path(td);config=work/'curl.conf';raw=work/'response.json'
-        lines=['url = "https://upload.gofile.io/uploadfile"',
-               'form = '+json.dumps('file=@'+str(path)+';filename='+path.name+';type=application/zip'),
-               'header = "Accept: application/json"']
-        if token:lines.append('header = '+json.dumps('Authorization: Bearer '+token))
-        config.write_text('\n'.join(lines)+'\n');config.chmod(0o600)
-        print('Uploading one experimental P1 ZIP:',before['bytes'],'bytes',flush=True)
-        # curl streams multipart file data. Never print the private config or
-        # raw response, which can contain the service's anonymous account token.
-        run=subprocess.run(['curl','--config',str(config),'--silent','--show-error','--fail',
-                            '--connect-timeout','30','--max-time','2400','--speed-time','120',
-                            '--retry','2','--retry-delay','5','--retry-max-time','2400',
-                            '--speed-limit','1024','--write-out','%{http_code}','--output',str(raw)],capture_output=True,timeout=2410)
-        if run.returncode:
+        last_error=None
+        for endpoint in endpoints:
+            lines=['url = '+json.dumps(endpoint),
+                   'form = '+json.dumps('file=@'+str(path)+';filename='+path.name+';type=application/zip'),
+                   'header = "Accept: application/json"']
+            if token:lines.append('header = '+json.dumps('Authorization: Bearer '+token))
+            config.write_text('\n'.join(lines)+'\n');config.chmod(0o600)
+            if raw.exists():raw.unlink()
+            print('Uploading one experimental P1 ZIP:',before['bytes'],'bytes ->',endpoint,flush=True)
+            # curl streams multipart file data. Never print the private config or
+            # raw response, which can contain the service's anonymous account token.
+            run=subprocess.run(['curl','--config',str(config),'--silent','--show-error','--fail',
+                                '--connect-timeout','30','--max-time','2400','--speed-time','120',
+                                '--retry','2','--retry-delay','5','--retry-max-time','2400',
+                                '--speed-limit','1024','--write-out','%{http_code}','--output',str(raw)],capture_output=True,timeout=2410)
+            if not run.returncode:
+                last_error=None
+                break
             status=getattr(run,'stdout',b'').decode('ascii',errors='ignore').strip()
             status=status if re.fullmatch(r'[0-9]{3}',status) else 'unknown'
-            raise RuntimeError('Streaming GoFile upload failed (curl exit '+str(run.returncode)+', HTTP '+status+')')
+            last_error='Streaming GoFile upload failed at '+endpoint+' (curl exit '+str(run.returncode)+', HTTP '+status+')'
+            print(last_error,flush=True)
+        if last_error is not None:
+            raise RuntimeError(last_error)
         if raw.stat().st_size>1024**2:raise ValueError('GoFile response exceeds the expected bound')
         result=public_result(json.loads(raw.read_text()),path,before)
     if identities(path)!=before:raise ValueError('The local ZIP changed during upload')
