@@ -78,10 +78,18 @@ class Tests(unittest.TestCase):
         self.assertNotIn(b'*/', ueventd)
 
         qcom = audit_fixes.strip_brightness_sync(
-            b'# end\n\n service brightness_sync /vendor/bin/brightness_sync.sh\n   class late_start\n   user root\n   seclabel u:r:system_server:s0\n\nservice next /vendor/bin/next\n'
+            b'# end\n\n service brightness_sync /vendor/bin/brightness_sync.sh\n   class late_start\n   user root\n   seclabel u:r:system_server:s0\n\n'
+            b'service cnss-daemon /system/vendor/bin/cnss-daemon -n -l\n'
+            b'    class late_start\n    user system\n    group system inet net_admin wifi\n    capabilities NET_ADMIN\n\n'
+            b'service next /vendor/bin/next\n'
         )
         self.assertNotIn(b'brightness_sync.sh', qcom)
+        self.assertIn(b'capabilities NET_ADMIN NET_BIND_SERVICE\n', qcom)
+        self.assertIn(b'mkdir /data/vendor/log/wifi 0770 wifi system\n', qcom)
+        self.assertIn(b'start vendor.secure_element_hal_service-gto\n', qcom)
         self.assertIn(b'service next /vendor/bin/next', qcom)
+        self.assertNotIn('/bin/cnss-daemon', audit_fixes.VENDOR_CAPABILITIES)
+        self.assertIn('/priv-app/MIUIFindDeviceCN/MIUIFindDeviceCN.apk', audit_fixes.PRODUCT_DELETE_PATHS)
 
         prop = audit_fixes.add_bpf_override(b'ro.product.model=r8q\n')
         self.assertIn(b'ro.bpf.kver_override=5.10.239\n', prop)
@@ -190,7 +198,7 @@ class Tests(unittest.TestCase):
             self.assertFalse((r / 'work').exists())
 
     def test_patch_vendor_sepolicy_cil_adds_firmware_file_dir_and_gatekeeper_rules(self):
-        lines = ['(type firmware_file)'] + [f'(type {d})' for d in audit_fixes.FIRMWARE_FILE_DIR_DOMAINS]
+        lines = ['(type firmware_file)', '(type vendor_wcnss_service)'] + [f'(type {d})' for d in audit_fixes.FIRMWARE_FILE_DIR_DOMAINS]
         lines.append('(allow hal_keymaster_default firmware_file (file (ioctl read getattr lock map open watch watch_reads)))')
         raw = ('\n'.join(lines) + '\n').encode('utf-8')
         patched = audit_fixes.patch_vendor_sepolicy_cil(raw)
@@ -217,6 +225,10 @@ class Tests(unittest.TestCase):
         )
         self.assertIn(
             '(allow hal_keymaster_default ion_device_30_0 (chr_file (ioctl read write getattr lock append map open watch watch_reads)))',
+            text,
+        )
+        self.assertIn(
+            '(allow vendor_wcnss_service self (capability (net_bind_service)))',
             text,
         )
         # Idempotent on second call

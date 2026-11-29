@@ -134,10 +134,16 @@ CAP_BLOCK_SUSPEND = 36
 VENDOR_CAPABILITIES = {
     '/bin/pm-service': (CAP_NET_BIND_SERVICE,),
     '/bin/pd-mapper': (CAP_NET_BIND_SERVICE,),
-    '/bin/cnss-daemon': (CAP_NET_BIND_SERVICE,),
     '/bin/loc_launcher': (CAP_SETGID, CAP_SETUID),
     '/bin/hw/android.hardware.bluetooth@1.0-service-qti': (CAP_NET_ADMIN, CAP_BLOCK_SUSPEND),
 }
+
+# Xiaomi FindDevice depends on vendor.xiaomi.hardware.mtdservice::IMTService,
+# which does not exist on Samsung r8q; its infinite retry loop blocks
+# com.android.provision (FindDeviceState.getLastSessionUserId) into ANR.
+PRODUCT_DELETE_PATHS = (
+    '/priv-app/MIUIFindDeviceCN/MIUIFindDeviceCN.apk',
+)
 
 # Vendor HAL domains that load TAs/firmware from /vendor/firmware_mnt/image
 # (mounted with context=u:object_r:firmware_file:s0) but lack firmware_file:dir
@@ -297,6 +303,26 @@ def strip_brightness_sync(raw_bytes):
     updated, count = pattern.subn('\n# Removed incompatible ColorOS brightness_sync service.\n', text)
     if count != 1:
         raise ValueError(f'Expected 1 brightness_sync service block in init.qcom.rc, found {count}')
+    # Grant cnss-daemon ambient NET_BIND_SERVICE alongside NET_ADMIN so QMI/QRTR
+    # binds cleanly without a conflicting file capability xattr (which fails execve
+    # with -EPERM when init restricts cap_bset to NET_ADMIN).
+    cnss_pat = re.compile(
+        r'(service cnss-daemon /system/vendor/bin/cnss-daemon -n -l\n'
+        r'(?:[ \t]+[^\n]*\n)*?[ \t]+capabilities[ \t]+)NET_ADMIN([ \t]*\n)',
+    )
+    updated = cnss_pat.sub(r'\1NET_ADMIN NET_BIND_SERVICE\2', updated, count=1)
+    if 'mkdir /data/vendor/log 0771 system system' not in updated:
+        if not updated.endswith('\n'):
+            updated += '\n'
+        updated += (
+            '\n# Ensure /data/vendor/log/wifi exists for cnss_diag\n'
+            'on post-fs-data\n'
+            '    mkdir /data/vendor/log 0771 system system\n'
+            '    mkdir /data/vendor/log/wifi 0770 wifi system\n'
+            '\n# Start GTO SecureElement HAL when init.nfc.samsung.rc sets s3fwrn5 SKU\n'
+            'on property:ro.boot.product.hardware.sku=s3fwrn5\n'
+            '    start vendor.secure_element_hal_service-gto\n'
+        )
     if 'setprop sys.usb.config mtp,adb' not in updated:
         if not updated.endswith('\n'):
             updated += '\n'
@@ -350,7 +376,7 @@ def add_bpf_override(raw_bytes):
 
 
 def patch_vendor_sepolicy_cil(raw_bytes):
-    """Grant missing firmware_file dir/lnk (and gatekeeper file) plus Android 17 legacy ION rules."""
+    """Grant missing firmware_file dir/lnk (and gatekeeper file), Android 17 legacy ION, and cnss-daemon net_bind_service rules."""
     text = raw_bytes.decode('utf-8')
     if '(type firmware_file)' not in text:
         raise ValueError('Expected firmware_file type declaration in vendor_sepolicy.cil')
@@ -377,6 +403,10 @@ def patch_vendor_sepolicy_cil(raw_bytes):
         rule = f'(allow {domain} ion_device_30_0 (chr_file (ioctl read write getattr lock append map open watch watch_reads)))'
         if rule not in existing:
             additions.append(rule)
+    if '(type vendor_wcnss_service)' in text:
+        cnss_cap_rule = '(allow vendor_wcnss_service self (capability (net_bind_service)))'
+        if cnss_cap_rule not in existing:
+            additions.append(cnss_cap_rule)
     if not additions:
         return raw_bytes
     if not text.endswith('\n'):
@@ -480,10 +510,14 @@ def stage(plans, reader):
         summary['odm'].append(dict(op='replace', path=path, old_sha256=sha(old), sha256=sha(content)))
     o_plan_path.write_text(json.dumps(o_plan, indent=2) + '\n')
 
-    # 3. Product BPF kernel version override
+    # 3. Product BPF kernel version override + incompatible Xiaomi FindDevice removal
     p_plan_path = plans / 'product-plan.json'
     if p_plan_path.is_file():
         p_plan = json.loads(p_plan_path.read_text())
+        for path in PRODUCT_DELETE_PATHS:
+            old = reader('product', path)
+            _stage_delete(p_plan, path, old)
+            summary['product'].append(dict(op='delete', path=path, old_sha256=sha(old)))
         old_prop = reader('product', '/etc/build.prop')
         new_prop = add_bpf_override(old_prop)
         _stage_replace(plans, p_plan, 'product', '/etc/build.prop', old_prop, new_prop)
