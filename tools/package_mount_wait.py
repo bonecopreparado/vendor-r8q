@@ -14,15 +14,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/kernel_nflog/susfs22'))
 import repack_verified as repack
 
-BASE_BOOT = '0d1263cb81848ae5b935d89df1224f42f6160e452950dd627550901926cd66c2'
-SOURCE_COMMIT = '80fd3830478095a4cdeae4e1e708f30b9ca5cef8'
+BASE_BOOT = 'cd85b161275c948b43e6a06084978fc1dd521aa58ca6f9a7cef388b9df19ac31'
+SOURCE_COMMIT = '1354a099bb6b5635b4fac0e35beecfa66f7711e0'
 BOOT_BYTES = repack.BOOT_BYTES
-README = """For the exact P1r5 LATEFS VOLD-LOG already installed on Snapdragon r8q only.
-Install R8Q-P1r5-LATEFS-KEYSTORE-LOG.zip in recovery, then reboot once into
-recovery and finally into System. If stuck, wait about three minutes and
-send a fresh TAR from the same collector. This preserves early keystore warnings and abort details in last_kmsg. Android boot remains unverified.
-Keep R8Q-P1r5-LATEFS-RESTORE-VOLD-LOG.zip accessible to restore the previous boot
-image after testing. Neither ZIP requires Data mounted.
+README = """For Snapdragon r8q with P1r5 KEYMASTER-TEE (p1r5-keymaster-tee-experimental-11-1).
+Install R8Q-P1r5-LATEFS-TEE-HAL-LOG.zip in OrangeFox/TWRP (boot only, ~28 MB).
+Reboot into System, wait ~45 seconds on the Samsung logo, then return to Recovery
+and capture /proc/last_kmsg. This records Samsung Keymaster linker/registration,
+hwservicemanager and keystore2 compat diagnostics under R8QTEE.
+R8Q-P1r5-LATEFS-RESTORE-KEYSTORE-LOG.zip restores the previous boot image.
 """
 
 
@@ -98,6 +98,10 @@ def main():
     if provenance.get('source_commit') != SOURCE_COMMIT or provenance.get('kernel_sha256') != sha(kernel):
         raise ValueError('The provenance does not bind the trace kernel')
     candidate, proof = repack.repack(args.source.read_bytes(), kernel, json.loads(args.summary.read_text()))
+    from vendor_security import audit_fixes
+    candidate, ramdisk_fbe2 = audit_fixes.patch_boot_ramdisk_fbe2(candidate)
+    proof['candidate_boot_sha256'] = ramdisk_fbe2['after_sha256']
+    proof['ramdisk_fbe2'] = ramdisk_fbe2
     old_parts, new_parts = repack.sections(previous), repack.sections(candidate)
     for part in ('ramdisk', 'second', 'recovery_dtbo', 'dtb'):
         if old_parts[part] != new_parts[part]:
@@ -117,8 +121,8 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     outputs = []
     for action, suffix, before, target in (
-        ('diagnostic', 'KEYSTORE-LOG', BASE_BOOT, candidate),
-        ('restore', 'RESTORE-VOLD-LOG', sha(candidate), previous),
+        ('diagnostic', 'TEE-HAL-LOG', BASE_BOOT, candidate),
+        ('restore', 'RESTORE-KEYSTORE-LOG', sha(candidate), previous),
     ):
         path = args.output / f'R8Q-P1r5-LATEFS-{suffix}.zip'
         outputs.append(emit(path, before, target, helper, args.ndk_notice.read_bytes(), action,

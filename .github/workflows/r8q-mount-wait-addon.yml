@@ -1,7 +1,7 @@
-name: Package the R8Q LATEFS early keystore logs
+name: Package the R8Q TEE registration diagnostic
 on:
   push:
-    branches: [r8q-keystore-log-addon]
+    branches: [r8q-tee-hal-log-addon]
   workflow_dispatch:
 
 permissions:
@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 619bc34c46a4f6c4c0ab76594466fb5296da3fcc
+          ref: fdfe9d6b40cea4afa4de5b889f0fc5849bb712c6
           path: ci-previous-source
           persist-credentials: false
       - name: Prepare and test the production recovery helper
@@ -64,8 +64,16 @@ jobs:
           python3 tools/audit_boot_kernel_input.py
           python3 ci-previous-source/tools/kernel_nflog/susfs22/repack_verified.py \
             --source candidates/p0/boot-r8q-hyperos-p0.img --kernel ci-previous-kernel/Image \
-            --summary ci-previous-kernel/summary.json --output build/previous.img --report build/previous-repack.json
-          printf '%s  %s\n' 0d1263cb81848ae5b935d89df1224f42f6160e452950dd627550901926cd66c2 build/previous.img | sha256sum -c -
+            --summary ci-previous-kernel/summary.json --output build/previous-raw.img --report build/previous-repack.json
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          from vendor_security import audit_fixes
+          patched, _ = audit_fixes.patch_boot_ramdisk_fbe2(Path('build/previous-raw.img').read_bytes())
+          Path('build/previous.img').write_bytes(patched)
+          PY
+          printf '%s  %s\n' cd85b161275c948b43e6a06084978fc1dd521aa58ca6f9a7cef388b9df19ac31 build/previous.img | sha256sum -c -
       - name: Resolve the exact current diagnostic kernel
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,25 +94,25 @@ jobs:
       - name: Publish the verified boot packages
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: p1r5-late-fs-keystore-log-${{ github.run_number }}-${{ github.run_attempt }}
+          RELEASE_TAG: p1r5-tee-hal-log-${{ github.run_number }}-${{ github.run_attempt }}
           ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
           cp "$ATTESTATION_BUNDLE" output/mount-wait.intoto.jsonl
           cat > build/release.md <<'NOTES'
-          Install **KEYSTORE-LOG** in recovery over the exact previously installed P1r5 LATEFS VOLD-LOG. The ZIP needs only the boot partition and temporary recovery RAM. It verifies the current boot digest and verifies the flash by a fresh direct readback.
+          Install **R8Q-P1r5-LATEFS-TEE-HAL-LOG.zip** (~28 MB, boot-only) in OrangeFox/TWRP over the installed `p1r5-keymaster-tee-experimental-11-1` ROM. It does not touch `super` or `userdata`.
 
-          The diagnostic kernel includes bounded keystore warnings and fatal messages sent to the Android log socket under R8QKEYSTORE. It retains the existing mount-wait and storage diagnostics. After three minutes on the Samsung logo, return to recovery and send a fresh TAR from the same collector. Hardware boot is unconfirmed.
+          Reboot into System, wait ~45 seconds on the Samsung logo, return to Recovery and capture `/proc/last_kmsg`. This records Samsung Keymaster linker/registration, `hwservicemanager`, `qseecomd`, and `keystore2` compat discovery under `R8QTEE`.
 
-          **RESTORE-VOLD-LOG** puts the exact VOLD-LOG boot back after this diagnostic. Keep the rollback ZIP and working stock restoration files accessible. Verify the SHA-256 before installing either ZIP.
+          **R8Q-P1r5-LATEFS-RESTORE-KEYSTORE-LOG.zip** restores the previous boot image if needed.
           NOTES
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title 'P1r5 LATEFS early keystore logs' --notes-file build/release.md \
+            --title 'P1r5 Keymaster and HIDL diagnostic (audit-fixes boot)' --notes-file build/release.md \
             output/*.zip output/*.sha256 output/mount-wait-build.json output/mount-wait.intoto.jsonl
       - name: Keep the verified packages available if publishing fails
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: failure() && steps.packaged.outcome == 'success'
         with:
-          name: R8Q-KEYSTORE-LOG-DELIVERY-RETRY
+          name: R8Q-TEE-HAL-LOG-DELIVERY-RETRY
           path: |
             output/*.zip
             output/*.sha256
