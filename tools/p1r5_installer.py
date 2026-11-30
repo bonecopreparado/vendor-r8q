@@ -192,7 +192,7 @@ if [ "$IPA_SYNC_NEEDED" = 1 ]; then
     while read -r file expected; do
         dest="$WORK/vendor-sync/firmware/$file"
         rm -f "$dest" || abort "Cannot remove old APNHLOS IPA firmware: $file."
-        cp -f "$WORK/apnhlos-sync/$file" "$dest" || abort "Cannot write APNHLOS IPA firmware: $file."
+        dd if="$WORK/apnhlos-sync/$file" of="$dest" bs=4096 2>/dev/null || abort "Cannot write APNHLOS IPA firmware: $file."
         chmod 0644 "$dest" || abort "Cannot chmod APNHLOS IPA firmware: $file."
         chown 0:0 "$dest" 2>/dev/null || true
         chcon u:object_r:vendor_firmware_file:s0 "$dest" 2>/dev/null || true
