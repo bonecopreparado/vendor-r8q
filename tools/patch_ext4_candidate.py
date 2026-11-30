@@ -96,10 +96,10 @@ class Ext4:
             raise ValueError('Unsupported inode flags; encrypted/verity/immutable files are not patched')
         return record
 
-    def content(self, path, limit=8*1024**2):
+    def content(self, path, limit=32*1024**2):
         record = self.regular(path)
         if record['size'] > limit:
-            raise ValueError('Patchable file exceeds 8 MiB')
+            raise ValueError('Patchable file exceeds 32 MiB')
         data = self.command('cat ' + path)
         if len(data) != record['size']:
             raise ValueError('Short ext4 file read')
@@ -149,7 +149,7 @@ def source_blob(plan_dir, row):
         cursor /= part
         if cursor.is_symlink():
             raise ValueError('Symlink patch input is forbidden')
-    if not path.is_file() or path.stat().st_size > 8*1024**2:
+    if not path.is_file() or path.stat().st_size > 32*1024**2:
         raise ValueError('Patch content is missing or oversized')
     data = path.read_bytes()
     if not valid_digest(row.get('sha256')) or hashlib.sha256(data).hexdigest()!=row['sha256']:
