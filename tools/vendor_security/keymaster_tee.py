@@ -43,6 +43,31 @@ LIBION_FILES = (
     (LIBION64, b'\x7fELF\x02\x01', b'\xb7\x00', '/lib64/libgralloccore.so', '/system/lib64/libion.so'),
     (LIBION32, b'\x7fELF\x01\x01', b'\x28\x00', '/lib/libgralloccore.so', '/system/lib/libion.so'),
 )
+# Updated May 2025 Adreno 650 GPU/Vulkan driver stack (V@0502.11.5) from the same
+# verified LineageOS 24.0 r8q OTA; fixes Flutter Impeller Vulkan vkEndCommandBuffer
+# SIGSEGV in com.miui.home while preserving identical DT_NEEDED ABI.
+ADRENO_GPU_FILES = (
+    ('/lib64/hw/vulkan.adreno.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib64/egl/eglSubDriverAndroid.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib64/egl/libEGL_adreno.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib64/egl/libGLESv1_CM_adreno.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib64/egl/libGLESv2_adreno.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib64/egl/libq3dtools_adreno.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib64/egl/libq3dtools_esx.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib64/libadreno_utils.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib64/libgsl.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib64/libllvm-glnext.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib/hw/vulkan.adreno.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib/egl/eglSubDriverAndroid.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib/egl/libEGL_adreno.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib/egl/libGLESv1_CM_adreno.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib/egl/libGLESv2_adreno.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib/egl/libq3dtools_adreno.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib/egl/libq3dtools_esx.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib/libadreno_utils.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib/libgsl.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib/libllvm-glnext.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+)
 
 
 def sha(data):
@@ -224,6 +249,30 @@ def stage(plans, archive, reader, erofs):
         if s_plan is not None and system_libion_files:
             s_plan_path.write_text(json.dumps(s_plan, indent=2) + '\n')
 
+        # Stage updated May 2025 Adreno 650 GPU/Vulkan driver stack (V@0502.11.5) from the
+        # same verified LineageOS 24.0 Vendor image; verify ELF header and identical DT_NEEDED.
+        for idx, (path, elf_ident, elf_machine) in enumerate(ADRENO_GPU_FILES):
+            if any(row['path'] == path for row in plan['operations']):
+                raise ValueError('Vendor path already staged: ' + path)
+            old_gpu = reader('vendor', path)
+            data = subprocess.check_output([str(erofs), '--cat', '--path=' + path, str(work / 'vendor.img')],
+                                           timeout=30)
+            if data[:6] != elf_ident or data[18:20] != elf_machine:
+                raise ValueError('Official Adreno GPU payload ELF header mismatch: ' + path)
+            old_probe = work / f'gpu-old-{idx}.so'
+            new_probe = work / f'gpu-new-{idx}.so'
+            old_probe.write_bytes(old_gpu)
+            new_probe.write_bytes(data)
+            old_deps_gpu, _, _ = elf(old_probe)
+            new_deps_gpu, _, _ = elf(new_probe)
+            if set(new_deps_gpu) != set(old_deps_gpu):
+                raise ValueError(
+                    f'Unexpected Adreno GPU DT_NEEDED change for {path}: '
+                    f'old={sorted(old_deps_gpu)} new={sorted(new_deps_gpu)}'
+                )
+            local[path] = data
+            recorded_files.append((path, sha(old_gpu), sha(data)))
+
     for path, original, digest in recorded_files:
         relative = 'candidate/vendor' + path
         destination = plans / relative
@@ -240,6 +289,7 @@ def stage(plans, archive, reader, erofs):
     return dict(ota_sha256=OTA_SHA, vendor_sha256=VENDOR_SHA, resolved_legacy_symbol='sk_delete',
                 vndk30_native_service_preserved=True, gatekeeper_shimmed=True,
                 legacy_libion_staged=True,
+                adreno_gpu_updated=True,
                 system_libion_files=system_libion_files,
                 files=[dict(path=path, old_sha256=old, sha256=new) for path, old, new in recorded_files])
 

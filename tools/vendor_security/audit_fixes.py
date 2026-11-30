@@ -336,19 +336,19 @@ def strip_brightness_sync(raw_bytes):
 
 
 def patch_vendor_build_prop(raw_bytes):
-    """Force SkiaGL instead of Vulkan HWUI/RenderEngine on Adreno 650 + Android 17."""
+    """Enable SkiaVK Vulkan HWUI/RenderEngine required by HyperOS 4 SystemUI MiDrawGlassPath."""
     text = raw_bytes.decode('utf-8')
     if re.search(r'^ro\.hwui\.use_vulkan=.*$', text, flags=re.M):
-        text = re.sub(r'^ro\.hwui\.use_vulkan=.*$', 'ro.hwui.use_vulkan=false', text, count=1, flags=re.M)
+        text = re.sub(r'^ro\.hwui\.use_vulkan=.*$', 'ro.hwui.use_vulkan=true', text, count=1, flags=re.M)
     else:
         if not text.endswith('\n'):
             text += '\n'
-        text += 'ro.hwui.use_vulkan=false\n'
+        text += 'ro.hwui.use_vulkan=true\n'
     if not text.endswith('\n'):
         text += '\n'
     for key, val in (
-        ('debug.hwui.renderer', 'skiagl'),
-        ('debug.renderengine.backend', 'skiaglthreaded'),
+        ('debug.hwui.renderer', 'skiavk'),
+        ('debug.renderengine.backend', 'skiavkthreaded'),
     ):
         if re.search(rf'^{re.escape(key)}=.*$', text, flags=re.M):
             text = re.sub(rf'^{re.escape(key)}=.*$', f'{key}={val}', text, count=1, flags=re.M)
