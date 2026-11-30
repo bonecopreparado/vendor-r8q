@@ -43,10 +43,13 @@ LIBION_FILES = (
     (LIBION64, b'\x7fELF\x02\x01', b'\xb7\x00', '/lib64/libgralloccore.so', '/system/lib64/libion.so'),
     (LIBION32, b'\x7fELF\x01\x01', b'\x28\x00', '/lib/libgralloccore.so', '/system/lib/libion.so'),
 )
-# Updated May 2025 Adreno 650 GPU/Vulkan stack (V@0502.11.5) from the same
-# verified LineageOS 24.0 r8q OTA (replaces Oct 2021 V@0502.0 binaries for
-# Android 17 / HyperOS 4 SkiaVK stability).
+# Adreno 650 GPU/Vulkan driver stack: when hyperos_vendor (umi SM8250 VNDK-30) is
+# provided, stages Qualcomm V@0762.10 (Vulkan 1.3, LHMOD-v1-GAME) which fixes
+# HyperOS 4 com.miui.home Flutter Impeller Vulkan vkEndCommandBuffer crashes;
+# otherwise falls back to LineageOS 24.0 V@0502.11.5.
 ADRENO_GPU_FILES = (
+    ('/lib64/libllvm-glnext.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib/libllvm-glnext.so', b'\x7fELF\x01\x01', b'\x28\x00'),
     ('/lib64/hw/vulkan.adreno.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
     ('/lib64/egl/eglSubDriverAndroid.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
     ('/lib64/egl/libEGL_adreno.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
@@ -56,7 +59,6 @@ ADRENO_GPU_FILES = (
     ('/lib64/egl/libq3dtools_esx.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
     ('/lib64/libadreno_utils.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
     ('/lib64/libgsl.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
-    ('/lib64/libllvm-glnext.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
     ('/lib/hw/vulkan.adreno.so', b'\x7fELF\x01\x01', b'\x28\x00'),
     ('/lib/egl/eglSubDriverAndroid.so', b'\x7fELF\x01\x01', b'\x28\x00'),
     ('/lib/egl/libEGL_adreno.so', b'\x7fELF\x01\x01', b'\x28\x00'),
@@ -66,8 +68,18 @@ ADRENO_GPU_FILES = (
     ('/lib/egl/libq3dtools_esx.so', b'\x7fELF\x01\x01', b'\x28\x00'),
     ('/lib/libadreno_utils.so', b'\x7fELF\x01\x01', b'\x28\x00'),
     ('/lib/libgsl.so', b'\x7fELF\x01\x01', b'\x28\x00'),
-    ('/lib/libllvm-glnext.so', b'\x7fELF\x01\x01', b'\x28\x00'),
 )
+# Additional VNDK-30 libraries required by Qualcomm V@0762.10 (libllvm-qgl.so is
+# loaded by libllvm-glnext.so; libdmabufheap.so is needed by libgsl.so).
+ADRENO_GPU_ADD_FILES = (
+    ('/lib64/libllvm-qgl.so', b'\x7fELF\x02\x01', b'\xb7\x00', '/lib64/libllvm-glnext.so'),
+    ('/lib/libllvm-qgl.so', b'\x7fELF\x01\x01', b'\x28\x00', '/lib/libllvm-glnext.so'),
+    ('/lib64/libdmabufheap.so', b'\x7fELF\x02\x01', b'\xb7\x00', '/lib64/libllvm-glnext.so'),
+    ('/lib/libdmabufheap.so', b'\x7fELF\x01\x01', b'\x28\x00', '/lib/libllvm-glnext.so'),
+)
+ADRENO_VULKAN_1_3_XML = '/etc/permissions/android.hardware.vulkan.version-1_3.xml'
+ADRENO_VULKAN_1_1_XML = '/etc/permissions/android.hardware.vulkan.version-1_1.xml'
+DMABUFHEAP_REQUIRED_EXPORTS = frozenset({'CreateDmabufHeapBufferAllocator', 'DmabufHeapAlloc'})
 
 
 def sha(data):
@@ -131,8 +143,9 @@ def elf(path):
     return linked, imports, exports
 
 
-def stage(plans, archive, reader, erofs):
+def stage(plans, archive, reader, erofs, hyperos_vendor=None):
     archive = Path(archive)
+    hyperos_vendor = Path(hyperos_vendor) if hyperos_vendor is not None else None
     if archive.is_symlink() or archive.stat().st_size != OTA_BYTES:
         raise ValueError('Unexpected official r8q OTA size')
     with archive.open('rb') as stream:
@@ -249,29 +262,68 @@ def stage(plans, archive, reader, erofs):
         if s_plan is not None and system_libion_files:
             s_plan_path.write_text(json.dumps(s_plan, indent=2) + '\n')
 
-        # Stage updated May 2025 Adreno 650 GPU/Vulkan driver stack (V@0502.11.5) from the
-        # same verified LineageOS 24.0 Vendor image; verify ELF header and identical DT_NEEDED.
+        # Stage Adreno 650 GPU/Vulkan stack: prefer verified umi SM8250 VNDK-30
+        # Qualcomm V@0762.10 (Vulkan 1.3) when hyperos_vendor is provided; otherwise
+        # fall back to LineageOS 24.0 V@0502.11.5.
+        use_umi_gpu = hyperos_vendor is not None and hyperos_vendor.is_file()
+        gpu_source = hyperos_vendor if use_umi_gpu else (work / 'vendor.img')
+        adreno_gpu_version = 'V@0762.10' if use_umi_gpu else 'V@0502.11.5'
         for idx, (path, elf_ident, elf_machine) in enumerate(ADRENO_GPU_FILES):
             if any(row['path'] == path for row in plan['operations']):
                 raise ValueError('Vendor path already staged: ' + path)
             old_gpu = reader('vendor', path)
-            data = subprocess.check_output([str(erofs), '--cat', '--path=' + path, str(work / 'vendor.img')],
+            data = subprocess.check_output([str(erofs), '--cat', '--path=' + path, str(gpu_source)],
                                            timeout=30)
             if data[:6] != elf_ident or data[18:20] != elf_machine:
-                raise ValueError('Official Adreno GPU payload ELF header mismatch: ' + path)
-            old_probe = work / f'gpu-old-{idx}.so'
+                raise ValueError('Adreno GPU payload ELF header mismatch: ' + path)
             new_probe = work / f'gpu-new-{idx}.so'
-            old_probe.write_bytes(old_gpu)
             new_probe.write_bytes(data)
-            old_deps_gpu, _, _ = elf(old_probe)
-            new_deps_gpu, _, _ = elf(new_probe)
-            if set(new_deps_gpu) != set(old_deps_gpu):
-                raise ValueError(
-                    f'Unexpected Adreno GPU DT_NEEDED change for {path}: '
-                    f'old={sorted(old_deps_gpu)} new={sorted(new_deps_gpu)}'
-                )
+            new_deps_gpu, new_imports_gpu, _ = elf(new_probe)
+            if use_umi_gpu:
+                if '_ZdlPvm' in new_imports_gpu or '_ZdaPvm' in new_imports_gpu:
+                    raise ValueError('VNDK-30 Adreno GPU payload introduces non-VNDK30 delete symbol: ' + path)
+                if path == '/lib64/egl/libGLESv2_adreno.so' and b'V@0762.10' not in data:
+                    raise ValueError('Expected Qualcomm V@0762.10 identity in umi libGLESv2_adreno.so')
+            else:
+                old_probe = work / f'gpu-old-{idx}.so'
+                old_probe.write_bytes(old_gpu)
+                old_deps_gpu, _, _ = elf(old_probe)
+                if set(new_deps_gpu) != set(old_deps_gpu):
+                    raise ValueError(
+                        f'Unexpected Adreno GPU DT_NEEDED change for {path}: '
+                        f'old={sorted(old_deps_gpu)} new={sorted(new_deps_gpu)}'
+                    )
             local[path] = data
             recorded_files.append((path, sha(old_gpu), sha(data)))
+
+        if use_umi_gpu:
+            for idx, (path, elf_ident, elf_machine, meta_src) in enumerate(ADRENO_GPU_ADD_FILES):
+                if any(row['path'] == path for row in plan['operations']):
+                    raise ValueError('Vendor path already staged: ' + path)
+                data = subprocess.check_output([str(erofs), '--cat', '--path=' + path, str(gpu_source)],
+                                               timeout=30)
+                if data[:6] != elf_ident or data[18:20] != elf_machine:
+                    raise ValueError('Adreno GPU add-on ELF header mismatch: ' + path)
+                probe = work / f'gpu-add-{idx}.so'
+                probe.write_bytes(data)
+                _, add_imports, add_exports = elf(probe)
+                if '_ZdlPvm' in add_imports or '_ZdaPvm' in add_imports:
+                    raise ValueError('VNDK-30 GPU add-on introduces non-VNDK30 delete symbol: ' + path)
+                if path.endswith('/libdmabufheap.so') and not DMABUFHEAP_REQUIRED_EXPORTS <= add_exports:
+                    raise ValueError('libdmabufheap.so missing required allocator exports: ' + path)
+                local[path] = data
+                metadata_sources[path] = meta_src
+                recorded_files.append((path, None, sha(data)))
+
+            vk13_xml = subprocess.check_output(
+                [str(erofs), '--cat', '--path=' + ADRENO_VULKAN_1_3_XML, str(gpu_source)],
+                timeout=30,
+            )
+            if b'android.hardware.vulkan.version' not in vk13_xml or b'4206592' not in vk13_xml:
+                raise ValueError('Unexpected Vulkan 1.3 permission XML in umi vendor')
+            local[ADRENO_VULKAN_1_3_XML] = vk13_xml
+            metadata_sources[ADRENO_VULKAN_1_3_XML] = ADRENO_VULKAN_1_1_XML
+            recorded_files.append((ADRENO_VULKAN_1_3_XML, None, sha(vk13_xml)))
 
     for path, original, digest in recorded_files:
         relative = 'candidate/vendor' + path
@@ -290,6 +342,7 @@ def stage(plans, archive, reader, erofs):
                 vndk30_native_service_preserved=True, gatekeeper_shimmed=True,
                 legacy_libion_staged=True,
                 adreno_gpu_updated=True,
+                adreno_gpu_version=adreno_gpu_version,
                 system_libion_files=system_libion_files,
                 files=[dict(path=path, old_sha256=old, sha256=new) for path, old, new in recorded_files])
 

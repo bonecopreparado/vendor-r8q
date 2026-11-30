@@ -286,9 +286,13 @@ class Tests(unittest.TestCase):
             second = audit_fixes.repair_odm_metadata(img, result['after_sha256'])
             self.assertEqual(second['changes'], [])
 
-    def test_adreno_vulkan_and_flutter_impeller_opengl_props(self):
+    def test_adreno_v0762_vulkan_stack_and_props(self):
         self.assertEqual(len(keymaster_tee.ADRENO_GPU_FILES), 20)
-        self.assertIn('/lib64/hw/vulkan.adreno.so', [p for p, _, _ in keymaster_tee.ADRENO_GPU_FILES])
+        self.assertEqual(keymaster_tee.ADRENO_GPU_FILES[0][0], '/lib64/libllvm-glnext.so')
+        self.assertEqual(keymaster_tee.ADRENO_GPU_FILES[1][0], '/lib/libllvm-glnext.so')
+        self.assertEqual(len(keymaster_tee.ADRENO_GPU_ADD_FILES), 4)
+        self.assertIn('/lib64/libllvm-qgl.so', [p for p, _, _, _ in keymaster_tee.ADRENO_GPU_ADD_FILES])
+        self.assertIn('/lib64/libdmabufheap.so', [p for p, _, _, _ in keymaster_tee.ADRENO_GPU_ADD_FILES])
         self.assertIn('appdomain', audit_fixes.ION_DEVICE_R_DOMAINS)
 
         vprop = audit_fixes.patch_vendor_build_prop(b'ro.hwui.use_vulkan=false\n').decode('utf-8')
@@ -297,9 +301,13 @@ class Tests(unittest.TestCase):
         self.assertIn('debug.renderengine.backend=skiavkthreaded\n', vprop)
 
         pprop = audit_fixes.add_bpf_override(b'ro.product.model=r8q\n').decode('utf-8')
-        self.assertIn('debug.flutter.renderer=impelleropengl\n', pprop)
+        self.assertNotIn('debug.flutter.renderer', pprop)
         self.assertIn('ro.adb.secure=0\n', pprop)
         self.assertIn('persist.sys.usb.config=mtp,adb\n', pprop)
+
+        fc = audit_fixes.patch_vendor_file_contexts(b'/dev/ionfd2phys u:object_r:ion_device:s0\n').decode('utf-8')
+        self.assertIn(r'/vendor/lib(64)?/libllvm-qgl\.so' + '\tu:object_r:same_process_hal_file:s0\n', fc)
+        self.assertIn(r'/vendor/lib(64)?/libdmabufheap\.so' + '\tu:object_r:same_process_hal_file:s0\n', fc)
 
 
 if __name__ == '__main__':

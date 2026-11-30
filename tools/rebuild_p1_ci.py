@@ -259,7 +259,9 @@ def main():
         for row in sources.values():
             (ROOT/'originals'/row['name']).unlink()
     # These donor-only images are not R8Q hardware support and are not embedded.
-    for name in ('vendor.img','odm.img','boot.img'):
+    # hyperos vendor.img is kept briefly only to extract the verified SM8250 VNDK-30
+    # Adreno 650 V@0762.10 GPU stack in keymaster_tee.stage(), then immediately unlinked.
+    for name in ('odm.img','boot.img'):
         (ROOT/'extracted/hyperos'/name).unlink()
     run('tools/build_boot_candidate.py')
     boot=ROOT/'candidates/p0/boot-r8q-hyperos-p0.img'
@@ -322,13 +324,17 @@ def main():
         from boot_trace import stage
         from prepare_p1_plans import read
         write_json(WORK/'boot-trace.json', stage(plans, read))
+    hyperos_vendor = ROOT/'extracted/hyperos/vendor.img'
     if args.keymaster_lineage_ota:
         if build_label != 'P1r5':
             raise ValueError('Samsung Keymaster replacement requires the reviewed P1r5 profile')
         from vendor_security.keymaster_tee import stage
         from prepare_p1_plans import read
         erofs = ROOT/'tools/image-tools/bin/dump.erofs'
-        write_json(WORK/'keymaster-tee.json', stage(plans, args.keymaster_lineage_ota, read, erofs))
+        write_json(WORK/'keymaster-tee.json',
+                   stage(plans, args.keymaster_lineage_ota, read, erofs, hyperos_vendor=hyperos_vendor))
+    if hyperos_vendor.exists():
+        hyperos_vendor.unlink()
     if args.audit_fixes:
         from vendor_security import audit_fixes
         from prepare_p1_plans import read

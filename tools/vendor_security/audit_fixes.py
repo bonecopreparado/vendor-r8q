@@ -371,12 +371,7 @@ def add_bpf_override(raw_bytes):
     if 'ro.bpf.kver_override=' not in text:
         text += '# Android 17 bpfloader compatibility for SM8250 kernel 4.19.325 (LineageOS r8q parity)\n'
         text += 'ro.bpf.kver_override=5.10.239\n'
-    # HyperOS 4 libhyper_os_flutter.so (flutter_main.cc:338) checks
-    # debug.flutter.renderer == "impelleropengl" to force kImpellerOpenGLES,
-    # bypassing the Qualcomm Adreno 650 V@0502 vkEndCommandBuffer crash in
-    # com.miui.home while keeping SkiaVK Vulkan active for SystemUI.
     for key, val in (
-        ('debug.flutter.renderer', 'impelleropengl'),
         ('ro.adb.secure', '0'),
         ('persist.sys.usb.config', 'mtp,adb'),
     ):
@@ -428,13 +423,14 @@ def patch_vendor_sepolicy_cil(raw_bytes):
 
 
 def patch_vendor_file_contexts(raw_bytes):
-    """Restore /dev/ion ion_device label (removed in Android 17 plat_file_contexts) and sphal libion.so."""
+    """Restore /dev/ion ion_device label and sphal labels for libion, libllvm-qgl, and libdmabufheap."""
     text = raw_bytes.decode('utf-8')
     additions = []
     if not re.search(r'^/dev/ion\s+', text, flags=re.M):
         additions.append('/dev/ion\tu:object_r:ion_device:s0')
-    if not re.search(r'^/vendor/lib\(64\)\?/libion\\\.so\s+', text, flags=re.M):
-        additions.append(r'/vendor/lib(64)?/libion\.so' + '\tu:object_r:same_process_hal_file:s0')
+    for lib in ('libion', 'libllvm-qgl', 'libdmabufheap'):
+        if not re.search(rf'^/vendor/lib\(64\)\?/{re.escape(lib)}\\\.so\s+', text, flags=re.M):
+            additions.append(rf'/vendor/lib(64)?/{lib}\.so' + '\tu:object_r:same_process_hal_file:s0')
     if not additions:
         return raw_bytes
     if not text.endswith('\n'):
