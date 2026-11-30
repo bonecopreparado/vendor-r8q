@@ -43,10 +43,11 @@ LIBION_FILES = (
     (LIBION64, b'\x7fELF\x02\x01', b'\xb7\x00', '/lib64/libgralloccore.so', '/system/lib64/libion.so'),
     (LIBION32, b'\x7fELF\x01\x01', b'\x28\x00', '/lib/libgralloccore.so', '/system/lib/libion.so'),
 )
-# Updated May 2025 Adreno 650 GPU EGL/GLES/32-bit Vulkan stack (V@0502.11.5) from the
-# same verified LineageOS 24.0 r8q OTA (64-bit Vulkan is replaced by Mesa 26.3.1 Turnip
-# KGSL in audit_fixes.py to fix Flutter Impeller vkEndCommandBuffer crashes).
+# Updated May 2025 Adreno 650 GPU/Vulkan stack (V@0502.11.5) from the same
+# verified LineageOS 24.0 r8q OTA (replaces Oct 2021 V@0502.0 binaries for
+# Android 17 / HyperOS 4 SkiaVK stability).
 ADRENO_GPU_FILES = (
+    ('/lib64/hw/vulkan.adreno.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
     ('/lib64/egl/eglSubDriverAndroid.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
     ('/lib64/egl/libEGL_adreno.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
     ('/lib64/egl/libGLESv1_CM_adreno.so', b'\x7fELF\x02\x01', b'\xb7\x00'),

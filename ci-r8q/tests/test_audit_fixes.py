@@ -286,16 +286,20 @@ class Tests(unittest.TestCase):
             second = audit_fixes.repair_odm_metadata(img, result['after_sha256'])
             self.assertEqual(second['changes'], [])
 
-    def test_turnip_vulkan_payload_and_adreno_split(self):
-        vk = audit_fixes.load_turnip_vulkan64()
-        self.assertEqual(audit_fixes.sha(vk), audit_fixes.TURNIP_VULKAN64_SHA256)
-        self.assertIn(b'Mesa 26.3.1', vk)
-        xml = audit_fixes.load_turnip_vulkan_version_xml()
-        self.assertEqual(audit_fixes.sha(xml), audit_fixes.TURNIP_VULKAN_VERSION_XML_SHA256)
-        self.assertIn(b'version="4206592"', xml)
+    def test_adreno_vulkan_and_flutter_impeller_opengl_props(self):
+        self.assertEqual(len(keymaster_tee.ADRENO_GPU_FILES), 20)
+        self.assertIn('/lib64/hw/vulkan.adreno.so', [p for p, _, _ in keymaster_tee.ADRENO_GPU_FILES])
         self.assertIn('appdomain', audit_fixes.ION_DEVICE_R_DOMAINS)
-        self.assertEqual(len(keymaster_tee.ADRENO_GPU_FILES), 19)
-        self.assertNotIn('/lib64/hw/vulkan.adreno.so', [p for p, _, _ in keymaster_tee.ADRENO_GPU_FILES])
+
+        vprop = audit_fixes.patch_vendor_build_prop(b'ro.hwui.use_vulkan=false\n').decode('utf-8')
+        self.assertIn('ro.hwui.use_vulkan=true\n', vprop)
+        self.assertIn('debug.hwui.renderer=skiavk\n', vprop)
+        self.assertIn('debug.renderengine.backend=skiavkthreaded\n', vprop)
+
+        pprop = audit_fixes.add_bpf_override(b'ro.product.model=r8q\n').decode('utf-8')
+        self.assertIn('debug.flutter.renderer=impelleropengl\n', pprop)
+        self.assertIn('ro.adb.secure=0\n', pprop)
+        self.assertIn('persist.sys.usb.config=mtp,adb\n', pprop)
 
 
 if __name__ == '__main__':

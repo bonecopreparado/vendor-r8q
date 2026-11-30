@@ -127,7 +127,7 @@ jobs:
               assert row['sha256'] == trace_file['sha256']
               assert row['old_sha256'] == trace_file['old_sha256']
           tee = json.loads((reports / 'keymaster-tee.json').read_text())
-          assert len(tee['files']) == 26 and tee['resolved_legacy_symbol'] == 'sk_delete'
+          assert len(tee['files']) == 27 and tee['resolved_legacy_symbol'] == 'sk_delete'
           assert tee['vndk30_native_service_preserved'] is True and tee['gatekeeper_shimmed'] is True
           assert tee['legacy_libion_staged'] is True and tee['adreno_gpu_updated'] is True
           for row in tee['files']:
@@ -137,15 +137,13 @@ jobs:
               b'u:object_r:hal_keymaster_default_exec:s0'.hex())
           assert readback['vendor']['/lib64/libion.so']['metadata']['xattrs']['security.selinux'].startswith(
               b'u:object_r:same_process_hal_file:s0'.hex())
-          assert readback['vendor']['/lib64/hw/vulkan.adreno.so']['sha256'] == 'd43007cb4e05f628b698aced4d82bb9090573b4fbd22e84e170de94d3736eca7'
           assert readback['vendor']['/lib64/hw/vulkan.adreno.so']['metadata']['xattrs']['security.selinux'].startswith(
               b'u:object_r:same_process_hal_file:s0'.hex())
           audit = json.loads((reports / 'audit-fixes.json').read_text())
           assert audit['status'] == 'AUDIT_FIXES_STAGED_NOT_BOOT_TESTED'
           assert any(r['op'] == 'replace' and r['path'] == '/etc/selinux/vendor_sepolicy.cil' for r in audit['vendor'])
           assert any(r['op'] == 'replace' and r['path'] == '/etc/selinux/vendor_file_contexts' for r in audit['vendor'])
-          assert any(r['op'] == 'replace' and r['path'] == '/lib64/hw/vulkan.adreno.so' for r in audit['vendor'])
-          assert any(r['op'] == 'replace' and r['path'] == '/etc/permissions/android.hardware.vulkan.version-1_1.xml' for r in audit['vendor'])
+          assert any(r['op'] == 'replace' and r['path'] == '/etc/build.prop' for r in audit['product'])
           meta = json.loads((reports / 'vendor-metadata-repair.json').read_text())
           assert meta['status'] == 'VENDOR_METADATA_HARDENED_NOT_BOOT_TESTED' and meta['changes']
           odm_meta = json.loads((reports / 'odm-metadata-repair.json').read_text())
