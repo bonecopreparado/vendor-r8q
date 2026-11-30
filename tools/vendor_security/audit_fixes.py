@@ -356,7 +356,11 @@ def strip_brightness_sync(raw_bytes):
         if not updated.endswith('\n'):
             updated += '\n'
         updated += (
-            '\n# Bring-up: keep ADB enabled on boot for live logcat during SetupWizard\n'
+            '\n# Bring-up: keep ADB enabled from early boot for live logcat\n'
+            'on boot\n'
+            '    setprop persist.sys.usb.config mtp,adb\n'
+            '    setprop sys.usb.config mtp,adb\n'
+            '\n'
             'on property:sys.boot_completed=1\n'
             '    setprop persist.sys.usb.config mtp,adb\n'
             '    setprop sys.usb.config mtp,adb\n'
@@ -365,7 +369,7 @@ def strip_brightness_sync(raw_bytes):
 
 
 def patch_vendor_build_prop(raw_bytes):
-    """Enable SkiaVK Vulkan HWUI/RenderEngine required by HyperOS 4 SystemUI MiDrawGlassPath."""
+    """Enable SkiaVK Vulkan HWUI for HyperOS 4 SystemUI/Home (Turnip) while keeping SurfaceFlinger RenderEngine on Adreno GLES."""
     text = raw_bytes.decode('utf-8')
     if re.search(r'^ro\.hwui\.use_vulkan=.*$', text, flags=re.M):
         text = re.sub(r'^ro\.hwui\.use_vulkan=.*$', 'ro.hwui.use_vulkan=true', text, count=1, flags=re.M)
@@ -377,7 +381,7 @@ def patch_vendor_build_prop(raw_bytes):
         text += '\n'
     for key, val in (
         ('debug.hwui.renderer', 'skiavk'),
-        ('debug.renderengine.backend', 'skiavkthreaded'),
+        ('debug.renderengine.backend', 'skiaglthreaded'),
     ):
         if re.search(rf'^{re.escape(key)}=.*$', text, flags=re.M):
             text = re.sub(rf'^{re.escape(key)}=.*$', f'{key}={val}', text, count=1, flags=re.M)
