@@ -183,6 +183,7 @@ if [ "$IPA_SYNC_NEEDED" = 1 ]; then
         mknod "$WORK/vendor-dm" b "$dm_major" "$dm_minor" || abort "Cannot create dm-linear node ($dm_major:$dm_minor) for APNHLOS IPA sync."
         VENDOR_DEV="$WORK/vendor-dm"
     fi
+    "$ZIPREAD" --flush-block "$VENDOR_DEV" 2>/dev/null || true
     if ! mount -t ext4 -o rw "$VENDOR_DEV" "$WORK/vendor-sync"; then
         dmesg 2>/dev/null | grep -iE 'ext4|dm-|vendor|sda' | tail -n 10 || true
         abort "Cannot mount dm-linear Vendor ($VENDOR_DEV, $dm_major:$dm_minor) for APNHLOS IPA sync."
@@ -190,12 +191,19 @@ if [ "$IPA_SYNC_NEEDED" = 1 ]; then
     VENDOR_SYNC_MOUNTED=1
     while read -r file expected; do
         dest="$WORK/vendor-sync/firmware/$file"
-        cp "$WORK/apnhlos-sync/$file" "$dest" || abort "Cannot write APNHLOS IPA firmware: $file."
+        rm -f "$dest" || abort "Cannot remove old APNHLOS IPA firmware: $file."
+        cp -f "$WORK/apnhlos-sync/$file" "$dest" || abort "Cannot write APNHLOS IPA firmware: $file."
         chmod 0644 "$dest" || abort "Cannot chmod APNHLOS IPA firmware: $file."
         chown 0:0 "$dest" 2>/dev/null || true
         chcon u:object_r:vendor_firmware_file:s0 "$dest" 2>/dev/null || true
+        sync
         actual="$(sha256sum "$dest" | awk '{print $1}')" || abort "Cannot verify written APNHLOS IPA firmware: $file."
-        [ "$actual" = "$expected" ] || abort "Written APNHLOS IPA firmware hash differs: $file."
+        if [ "$actual" != "$expected" ]; then
+            ui_print "IPA sync mismatch $file: expected=$expected actual=$actual"
+            ls -l "$WORK/apnhlos-sync/$file" "$dest" 2>/dev/null || true
+            df -k "$WORK/vendor-sync" 2>/dev/null || true
+            abort "Written APNHLOS IPA firmware hash differs: $file."
+        fi
     done < "$WORK/apnhlos-sync.rows"
     sync
     umount "$WORK/vendor-sync" || abort "Cannot unmount logical Vendor after APNHLOS IPA sync."

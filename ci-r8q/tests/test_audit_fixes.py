@@ -291,6 +291,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(keymaster_tee.ADRENO_GPU_FILES[0][0], '/lib64/libllvm-glnext.so')
         self.assertEqual(keymaster_tee.ADRENO_GPU_FILES[1][0], '/lib/libllvm-glnext.so')
         self.assertEqual(len(keymaster_tee.ADRENO_GPU_ADD_FILES), 4)
+        self.assertEqual(len(keymaster_tee.ADRENO_OPENCL_C2D_FILES), 8)
+        self.assertIn('/lib64/libCB.so', [p for p, _, _ in keymaster_tee.ADRENO_OPENCL_C2D_FILES])
         self.assertIn('/lib64/libllvm-qgl.so', [p for p, _, _, _ in keymaster_tee.ADRENO_GPU_ADD_FILES])
         self.assertIn('/lib64/libdmabufheap.so', [p for p, _, _, _ in keymaster_tee.ADRENO_GPU_ADD_FILES])
         self.assertIn('appdomain', audit_fixes.ION_DEVICE_R_DOMAINS)

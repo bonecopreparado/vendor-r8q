@@ -77,6 +77,19 @@ ADRENO_GPU_ADD_FILES = (
     ('/lib64/libdmabufheap.so', b'\x7fELF\x02\x01', b'\xb7\x00', '/lib64/libllvm-glnext.so'),
     ('/lib/libdmabufheap.so', b'\x7fELF\x01\x01', b'\x28\x00', '/lib/libllvm-glnext.so'),
 )
+# OpenCL and C2D libraries directly linked against libgsl.so; must match V@0762.10
+# libgsl.so ABI so camera.provider@4.0 (com.qti.node.gpu.so -> libOpenCL -> libCB)
+# and snap_utility_64 do not SIGSEGV in cl_a6x_is_opencl_supported.
+ADRENO_OPENCL_C2D_FILES = (
+    ('/lib64/libCB.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib64/libOpenCL.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib64/libC2D2.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib64/libc2d30_bltlib.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib/libCB.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib/libOpenCL.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib/libC2D2.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib/libc2d30_bltlib.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+)
 ADRENO_VULKAN_1_3_XML = '/etc/permissions/android.hardware.vulkan.version-1_3.xml'
 ADRENO_VULKAN_1_1_XML = '/etc/permissions/android.hardware.vulkan.version-1_1.xml'
 DMABUFHEAP_REQUIRED_EXPORTS = frozenset({'CreateDmabufHeapBufferAllocator', 'DmabufHeapAlloc'})
@@ -268,7 +281,8 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
         use_umi_gpu = hyperos_vendor is not None and hyperos_vendor.is_file()
         gpu_source = hyperos_vendor if use_umi_gpu else (work / 'vendor.img')
         adreno_gpu_version = 'V@0762.10' if use_umi_gpu else 'V@0502.11.5'
-        for idx, (path, elf_ident, elf_machine) in enumerate(ADRENO_GPU_FILES):
+        gpu_replace_files = (ADRENO_GPU_FILES + ADRENO_OPENCL_C2D_FILES) if use_umi_gpu else ADRENO_GPU_FILES
+        for idx, (path, elf_ident, elf_machine) in enumerate(gpu_replace_files):
             if any(row['path'] == path for row in plan['operations']):
                 raise ValueError('Vendor path already staged: ' + path)
             old_gpu = reader('vendor', path)
