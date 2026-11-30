@@ -286,6 +286,17 @@ class Tests(unittest.TestCase):
             second = audit_fixes.repair_odm_metadata(img, result['after_sha256'])
             self.assertEqual(second['changes'], [])
 
+    def test_turnip_vulkan_payload_and_adreno_split(self):
+        vk = audit_fixes.load_turnip_vulkan64()
+        self.assertEqual(audit_fixes.sha(vk), audit_fixes.TURNIP_VULKAN64_SHA256)
+        self.assertIn(b'Mesa 26.3.1', vk)
+        xml = audit_fixes.load_turnip_vulkan_version_xml()
+        self.assertEqual(audit_fixes.sha(xml), audit_fixes.TURNIP_VULKAN_VERSION_XML_SHA256)
+        self.assertIn(b'version="4206592"', xml)
+        self.assertIn('appdomain', audit_fixes.ION_DEVICE_R_DOMAINS)
+        self.assertEqual(len(keymaster_tee.ADRENO_GPU_FILES), 19)
+        self.assertNotIn('/lib64/hw/vulkan.adreno.so', [p for p, _, _ in keymaster_tee.ADRENO_GPU_FILES])
+
 
 if __name__ == '__main__':
     unittest.main()

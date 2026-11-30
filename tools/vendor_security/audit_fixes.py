@@ -24,6 +24,7 @@ Addresses confirmed bootblockers and hardening issues:
 import copy
 import hashlib
 import json
+import lzma
 import os
 from pathlib import Path
 import re
@@ -168,9 +169,13 @@ FIRMWARE_FILE_FULL_DOMAINS = (
 )
 
 # Android 17 removed legacy ION SELinux rules from plat_sepolicy; restore
-# LineageOS 24.0 libion parity for SM8250 kernel 4.19 /dev/ion consumers.
+# LineageOS 24.0 libion and Turnip /dev/ion fallback parity for SM8250 kernel 4.19.
 ION_DEVICE_R_DOMAINS = (
+    'appdomain',
+    'bootanim_30_0',
+    'cameraserver_30_0',
     'gpuservice_30_0',
+    'mediaserver_30_0',
     'surfaceflinger_30_0',
     'system_server_30_0',
     'zygote_30_0',
@@ -183,6 +188,12 @@ ION_DEVICE_RW_DOMAINS = (
     'vendor_hal_gatekeeper_qti',
 )
 
+TURNIP_DIR = ROOT / 'patches/0010-turnip-vulkan'
+TURNIP_VULKAN64_XZ = TURNIP_DIR / 'vulkan.adreno.so.xz'
+TURNIP_VULKAN64_SHA256 = 'd43007cb4e05f628b698aced4d82bb9090573b4fbd22e84e170de94d3736eca7'
+TURNIP_VULKAN_VERSION_XML = TURNIP_DIR / 'android.hardware.vulkan.version-1_1.xml'
+TURNIP_VULKAN_VERSION_XML_SHA256 = 'b298759cc70d643ecd2ff9d95ea41f82834783dce94445bd1b7b0b0e59dd379f'
+
 ODM_CONFIGS_LABEL = 'u:object_r:vendor_configs_file:s0'
 ODM_REQUIRED_VINTF_PATHS = (
     '/etc/vintf/manifest',
@@ -193,6 +204,24 @@ ODM_REQUIRED_VINTF_PATHS = (
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def load_turnip_vulkan64():
+    """Load and verify the Mesa 26.3.1 Turnip KGSL Vulkan 1.4 HAL (AArch64)."""
+    data = lzma.decompress(TURNIP_VULKAN64_XZ.read_bytes())
+    if sha(data) != TURNIP_VULKAN64_SHA256:
+        raise ValueError('Turnip vulkan.adreno.so SHA-256 mismatch')
+    if data[:6] != b'\x7fELF\x02\x01' or data[18:20] != b'\xb7\x00' or b'Mesa 26.3.1' not in data:
+        raise ValueError('Turnip vulkan.adreno.so ELF/Mesa identity mismatch')
+    return data
+
+
+def load_turnip_vulkan_version_xml():
+    """Load and verify the updated Android Vulkan feature version XML."""
+    data = TURNIP_VULKAN_VERSION_XML.read_bytes()
+    if sha(data) != TURNIP_VULKAN_VERSION_XML_SHA256:
+        raise ValueError('Turnip android.hardware.vulkan.version-1_1.xml SHA-256 mismatch')
+    return data
 
 
 def encode_vfs_cap_v2(caps):
@@ -476,6 +505,8 @@ def stage(plans, reader):
         ('/ueventd.rc', fix_ueventd_rc),
         ('/etc/selinux/vendor_sepolicy.cil', patch_vendor_sepolicy_cil),
         ('/etc/selinux/vendor_file_contexts', patch_vendor_file_contexts),
+        ('/lib64/hw/vulkan.adreno.so', lambda _old: load_turnip_vulkan64()),
+        ('/etc/permissions/android.hardware.vulkan.version-1_1.xml', lambda _old: load_turnip_vulkan_version_xml()),
     ):
         old = reader('vendor', path)
         new = transform(old)
