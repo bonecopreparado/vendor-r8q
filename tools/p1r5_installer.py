@@ -191,8 +191,12 @@ if [ "$IPA_SYNC_NEEDED" = 1 ]; then
     VENDOR_SYNC_MOUNTED=1
     while read -r file expected; do
         dest="$WORK/vendor-sync/firmware/$file"
-        rm -f "$dest" || abort "Cannot remove old APNHLOS IPA firmware: $file."
-        dd if="$WORK/apnhlos-sync/$file" of="$dest" bs=4096 2>/dev/null || abort "Cannot write APNHLOS IPA firmware: $file."
+        if ! dd if="$WORK/apnhlos-sync/$file" of="$dest" bs=4096 conv=fsync 2>"$WORK/dd.err"; then
+            ui_print "IPA sync dd failed for $file: $(cat "$WORK/dd.err" 2>/dev/null || true)"
+            df -k "$WORK/vendor-sync" 2>/dev/null || true
+            df -i "$WORK/vendor-sync" 2>/dev/null || true
+            abort "Cannot write APNHLOS IPA firmware: $file."
+        fi
         chmod 0644 "$dest" || abort "Cannot chmod APNHLOS IPA firmware: $file."
         chown 0:0 "$dest" 2>/dev/null || true
         chcon u:object_r:vendor_firmware_file:s0 "$dest" 2>/dev/null || true
@@ -202,6 +206,7 @@ if [ "$IPA_SYNC_NEEDED" = 1 ]; then
             ui_print "IPA sync mismatch $file: expected=$expected actual=$actual"
             ls -l "$WORK/apnhlos-sync/$file" "$dest" 2>/dev/null || true
             df -k "$WORK/vendor-sync" 2>/dev/null || true
+            df -i "$WORK/vendor-sync" 2>/dev/null || true
             abort "Written APNHLOS IPA firmware hash differs: $file."
         fi
     done < "$WORK/apnhlos-sync.rows"
