@@ -29,6 +29,7 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 
@@ -463,6 +464,71 @@ def _stage_delete(plan, path, old_bytes):
     plan['operations'].append(dict(op='delete', path=path, old_sha256=sha(old_bytes)))
 
 
+VENDOR_SECCOMP_COMPAT_SYSCALLS = (
+    'mremap',
+    'getrandom',
+)
+
+
+def patch_vendor_seccomp_policy(raw_bytes):
+    """Allow Android 17 bionic/scudo syscalls (mremap, getrandom) in vendor Codec2 seccomp policies.
+
+    Without mremap, samsung.software.media.c2@1.0-service is killed by libminijail on startup
+    (`blocked syscall: mremap`), leaving android.hardware.media.c2@1.0::IComponentStore/default
+    unregistered. That blocks mediaserver -> StorageManagerService.isHevcDecoderSupported() ->
+    StorageManagerService's mHandler thread forever, preventing emulated;0 from mounting at boot.
+    """
+    text = raw_bytes.decode('utf-8')
+    missing = [
+        sc for sc in VENDOR_SECCOMP_COMPAT_SYSCALLS
+        if not re.search(rf'^\s*{re.escape(sc)}\s*:', text, flags=re.M)
+    ]
+    if not missing:
+        return raw_bytes
+    if text and not text.endswith('\n'):
+        text += '\n'
+    text += '# Android 17 bionic/scudo compatibility for vendor Codec2/mediacodec\n'
+    for sc in missing:
+        text += f'{sc}: 1\n'
+    return text.encode('utf-8')
+
+
+def list_vendor_seccomp_policies(vendor_image=None):
+    """Discover Codec2/mediacodec .policy files under /etc/seccomp_policy in vendor.img."""
+    img = Path(vendor_image) if vendor_image is not None else ROOT / 'extracted/r8q/vendor.img'
+    if not img.is_file():
+        return []
+    tool = ROOT / 'tools/image-tools/bin/debugfs'
+    if not tool.is_file():
+        fallback = shutil.which('debugfs')
+        if not fallback:
+            raise ValueError('debugfs unavailable while enumerating vendor seccomp policies')
+        tool = Path(fallback)
+    res = subprocess.run(
+        [str(tool), '-R', 'ls -p /etc/seccomp_policy', str(img)],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    policies = []
+    for line in res.stdout.splitlines():
+        if not line.startswith('/'):
+            continue
+        parts = line.split('/')
+        if len(parts) < 7:
+            continue
+        mode_oct, name = parts[2], parts[5]
+        if name in ('.', '..') or not name.endswith('.policy'):
+            continue
+        if not mode_oct.startswith('100'):  # regular file
+            continue
+        lower = name.lower()
+        if 'c2' in lower or 'codec' in lower:
+            policies.append('/etc/seccomp_policy/' + name)
+    policies.sort()
+    if not policies:
+        raise ValueError('No Codec2/mediacodec seccomp policies found in /etc/seccomp_policy')
+    return policies
+
+
 def stage(plans, reader):
     """Apply confirmed Vendor, ODM and Product audit fixes into staged JSON plans."""
     plans = Path(plans)
@@ -489,6 +555,13 @@ def stage(plans, reader):
         new = transform(old)
         _stage_replace(plans, v_plan, 'vendor', path, old, new)
         summary['vendor'].append(dict(op='replace', path=path, old_sha256=sha(old), sha256=sha(new)))
+
+    for path in list_vendor_seccomp_policies():
+        old = reader('vendor', path)
+        new = patch_vendor_seccomp_policy(old)
+        if new != old:
+            _stage_replace(plans, v_plan, 'vendor', path, old, new)
+            summary['vendor'].append(dict(op='replace', path=path, old_sha256=sha(old), sha256=sha(new)))
 
     # Strip brightness_sync from the already-staged init.qcom.rc replacement
     qcom_rc_rows = [r for r in v_plan['operations'] if r['path'] == '/etc/init/hw/init.qcom.rc']

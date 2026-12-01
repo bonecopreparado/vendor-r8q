@@ -311,6 +311,38 @@ class Tests(unittest.TestCase):
         self.assertIn(r'/vendor/lib(64)?/libllvm-qgl\.so' + '\tu:object_r:same_process_hal_file:s0\n', fc)
         self.assertIn(r'/vendor/lib(64)?/libdmabufheap\.so' + '\tu:object_r:same_process_hal_file:s0\n', fc)
 
+    def test_patch_vendor_seccomp_policy_and_discovery(self):
+        raw = b'futex: 1\nmmap: 1\n'
+        patched = audit_fixes.patch_vendor_seccomp_policy(raw)
+        text = patched.decode('utf-8')
+        self.assertIn('mremap: 1\n', text)
+        self.assertIn('getrandom: 1\n', text)
+        self.assertEqual(audit_fixes.patch_vendor_seccomp_policy(patched), patched)
+
+        mke2fs = shutil.which('mke2fs') or shutil.which('mkfs.ext4')
+        debugfs = shutil.which('debugfs')
+        if not mke2fs or not debugfs:
+            self.skipTest('mke2fs/debugfs unavailable')
+        with tempfile.TemporaryDirectory(prefix='r8q-seccomp-test-') as tmp:
+            root = Path(tmp)
+            sec = root / 'tree/etc/seccomp_policy'
+            sec.mkdir(parents=True)
+            (sec / 'samsung.software.media.c2@1.0-service.policy').write_text('futex: 1\n')
+            (sec / 'mediacodec.policy').write_text('futex: 1\n')
+            (sec / 'mediaextractor.policy').write_text('futex: 1\n')
+            img = root / 'vendor.img'
+            with img.open('wb') as f:
+                f.truncate(2 * 1024 * 1024)
+            subprocess.run([mke2fs, '-q', '-t', 'ext4', '-d', str(root / 'tree'), str(img)], check=True)
+            found = audit_fixes.list_vendor_seccomp_policies(img)
+            self.assertEqual(
+                found,
+                [
+                    '/etc/seccomp_policy/mediacodec.policy',
+                    '/etc/seccomp_policy/samsung.software.media.c2@1.0-service.policy',
+                ],
+            )
+
 
 if __name__ == '__main__':
     unittest.main()
