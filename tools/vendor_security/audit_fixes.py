@@ -544,6 +544,25 @@ def list_vendor_seccomp_policies(vendor_image=None):
     return policies
 
 
+RECENTS_OVERLAY_SRC = ROOT / 'patches/0008-hyperos-recents-overlay/R8qHyperOSRecentsOverlay.apk'
+RECENTS_OVERLAY_DST = '/overlay/R8qHyperOSRecentsOverlay.apk'
+RECENTS_OVERLAY_METADATA_FROM = '/overlay/framework-res__auto_generated_rro_vendor.apk'
+RECENTS_OVERLAY_SHA256 = '62cf562ff1ef04c7d8eb15ce5786faeaf0747cb47f5ba9afe9b8e8f13d008576'
+
+
+def _stage_add(plans, plan, part, path, new_bytes, metadata_from):
+    target = plans / 'candidate' / part / path.lstrip('/')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(new_bytes)
+    relative = 'candidate/' + part + path
+    if any(r['path'] == path for r in plan['operations']):
+        raise ValueError(f'Path already staged before add: {part}:{path}')
+    plan['operations'].append(dict(
+        op='add', path=path, metadata_from=metadata_from,
+        source=relative, sha256=sha(new_bytes),
+    ))
+
+
 def stage(plans, reader):
     """Apply confirmed Vendor, ODM and Product audit fixes into staged JSON plans."""
     plans = Path(plans)
@@ -588,6 +607,13 @@ def stage(plans, reader):
         if new != old:
             _stage_replace(plans, v_plan, 'vendor', path, old, new)
             summary['vendor'].append(dict(op='replace', path=path, old_sha256=sha(old), sha256=sha(new)))
+
+    # Add HyperOS Recents RRO overlay so SystemUI OverviewProxyService binds com.miui.home
+    overlay_bytes = RECENTS_OVERLAY_SRC.read_bytes()
+    if sha(overlay_bytes) != RECENTS_OVERLAY_SHA256:
+        raise ValueError('Pinned HyperOS Recents overlay APK SHA-256 differs')
+    _stage_add(plans, v_plan, 'vendor', RECENTS_OVERLAY_DST, overlay_bytes, RECENTS_OVERLAY_METADATA_FROM)
+    summary['vendor'].append(dict(op='add', path=RECENTS_OVERLAY_DST, sha256=RECENTS_OVERLAY_SHA256))
 
     # Strip brightness_sync from the already-staged init.qcom.rc replacement
     qcom_rc_rows = [r for r in v_plan['operations'] if r['path'] == '/etc/init/hw/init.qcom.rc']

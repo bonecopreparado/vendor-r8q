@@ -346,6 +346,8 @@ class Tests(unittest.TestCase):
                     '/etc/seccomp_policy/samsung.software.media.c2-ext-policy',
                 ],
             )
+        self.assertTrue(audit_fixes.RECENTS_OVERLAY_SRC.is_file())
+        self.assertEqual(audit_fixes.sha(audit_fixes.RECENTS_OVERLAY_SRC.read_bytes()), audit_fixes.RECENTS_OVERLAY_SHA256)
 
 
 if __name__ == '__main__':
