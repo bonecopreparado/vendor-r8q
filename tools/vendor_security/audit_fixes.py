@@ -695,6 +695,18 @@ def repair_vendor_metadata(image, source_sha256):
                     if not ext4.metadata_equal(expected, fs.stat(bin_path)):
                         raise ValueError('Failed to restore capability on ' + bin_path)
                     changes.append(dict(path=bin_path, kind='capability', caps=list(caps), hex=cap_hex))
+            # 3. Expand vendor.img by +32 MiB so recovery APNHLOS IPA sync never hits ext4 ENOSPC
+            # (after adding V@0762.10 libllvm-qgl.so/OpenCL, stock vendor sits at 100% / 7.6 MiB free).
+            resize2fs = shutil.which('resize2fs')
+            if not resize2fs:
+                raise ValueError('resize2fs unavailable for vendor headroom expansion')
+            old_size = fixed.stat().st_size
+            new_size = old_size + (32 * 1024 * 1024)
+            with fixed.open('r+b') as stream:
+                stream.truncate(new_size)
+                os.fsync(stream.fileno())
+            subprocess.run([resize2fs, '-f', str(fixed)], check=True, capture_output=True, text=True, timeout=60)
+            changes.append(dict(path='/', kind='resize2fs', before_bytes=old_size, after_bytes=new_size))
             check = ext4.fsck(fixed)
             after_sha = ext4.sha_file(fixed)
             with fixed.open('rb') as stream:
