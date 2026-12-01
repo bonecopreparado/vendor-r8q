@@ -474,27 +474,37 @@ VENDOR_SECCOMP_COMPAT_SYSCALLS = (
 )
 
 
-def patch_vendor_seccomp_policy(raw_bytes, companion_bytes=b''):
-    """Allow Android 17 bionic/scudo syscalls in vendor Codec2 seccomp policies.
+def patch_vendor_seccomp_policy(raw_bytes, companion_bytes=b'', append_missing=True):
+    """Allow Android 17 bionic/scudo syscalls unconditionally in vendor Codec2 seccomp policies.
 
-    Without mremap, samsung.software.media.c2@1.0-service is killed by libminijail on startup
-    (`blocked syscall: mremap`), leaving android.hardware.media.c2@1.0::IComponentStore/default
-    unregistered. That blocks mediaserver -> StorageManagerService.isHevcDecoderSupported() ->
-    StorageManagerService's mHandler thread forever, preventing emulated;0 from mounting at boot.
+    Android 10/11 vendor Codec2 policies either omit mremap or restrict it to
+    `mremap: arg3 == 3 || arg3 == 1`, causing libminijail to kill
+    samsung.software.media.c2@1.0-service (`blocked syscall: mremap`) under Android 17
+    bionic/scudo. That leaves android.hardware.media.c2@1.0::IComponentStore/default
+    unregistered and deadlocks mediaserver -> StorageManagerService.isHevcDecoderSupported() ->
+    StorageManagerService's mHandler thread at boot, preventing emulated;0 from mounting.
     """
     text = raw_bytes.decode('utf-8')
-    combined = text + '\n' + companion_bytes.decode('utf-8') if companion_bytes else text
-    missing = [
-        sc for sc in VENDOR_SECCOMP_COMPAT_SYSCALLS
-        if not re.search(rf'^\s*{re.escape(sc)}\s*:', combined, flags=re.M)
-    ]
-    if not missing:
-        return raw_bytes
-    if text and not text.endswith('\n'):
-        text += '\n'
-    text += '# Android 17 bionic/scudo compatibility for vendor Codec2/mediacodec\n'
-    for sc in missing:
-        text += f'{sc}: 1\n'
+    # Relax any conditional rule (e.g., `mremap: arg3 == 3 || arg3 == 1`) to unconditional `: 1`.
+    for sc in VENDOR_SECCOMP_COMPAT_SYSCALLS:
+        text = re.sub(
+            rf'^(\s*{re.escape(sc)}\s*:)(?!\s*1\s*(?:#.*)?$).*$',
+            r'\1 1',
+            text,
+            flags=re.M,
+        )
+    if append_missing:
+        combined = text + '\n' + companion_bytes.decode('utf-8') if companion_bytes else text
+        missing = [
+            sc for sc in VENDOR_SECCOMP_COMPAT_SYSCALLS
+            if not re.search(rf'^\s*{re.escape(sc)}\s*:', combined, flags=re.M)
+        ]
+        if missing:
+            if text and not text.endswith('\n'):
+                text += '\n'
+            text += '# Android 17 bionic/scudo compatibility for vendor Codec2/mediacodec\n'
+            for sc in missing:
+                text += f'{sc}: 1\n'
     return text.encode('utf-8')
 
 
@@ -564,15 +574,17 @@ def stage(plans, reader):
     seccomp_policies = list_vendor_seccomp_policies()
     seccomp_set = set(seccomp_policies)
     for path in seccomp_policies:
-        if path.endswith('-ext-policy') and (path[:-len('-ext-policy')] + '-base-policy') in seccomp_set:
-            continue
         old = reader('vendor', path)
+        is_ext_with_base = (
+            path.endswith('-ext-policy')
+            and (path[:-len('-ext-policy')] + '-base-policy') in seccomp_set
+        )
         companion = b''
         if path.endswith('-base-policy'):
             ext_path = path[:-len('-base-policy')] + '-ext-policy'
             if ext_path in seccomp_set:
                 companion = reader('vendor', ext_path)
-        new = patch_vendor_seccomp_policy(old, companion_bytes=companion)
+        new = patch_vendor_seccomp_policy(old, companion_bytes=companion, append_missing=not is_ext_with_base)
         if new != old:
             _stage_replace(plans, v_plan, 'vendor', path, old, new)
             summary['vendor'].append(dict(op='replace', path=path, old_sha256=sha(old), sha256=sha(new)))

@@ -312,10 +312,11 @@ class Tests(unittest.TestCase):
         self.assertIn(r'/vendor/lib(64)?/libdmabufheap\.so' + '\tu:object_r:same_process_hal_file:s0\n', fc)
 
     def test_patch_vendor_seccomp_policy_and_discovery(self):
-        raw = b'futex: 1\nmmap: 1\n'
+        raw = b'futex: 1\nmmap: 1\nmremap: arg3 == 3 || arg3 == 1\n'
         patched = audit_fixes.patch_vendor_seccomp_policy(raw, companion_bytes=b'getrandom: 1\n')
         text = patched.decode('utf-8')
         self.assertIn('mremap: 1\n', text)
+        self.assertNotIn('arg3 == 3', text)
         self.assertIn('madvise: 1\n', text)
         self.assertNotIn('getrandom: 1\n', text)
         self.assertEqual(audit_fixes.patch_vendor_seccomp_policy(patched, companion_bytes=b'getrandom: 1\n'), patched)
