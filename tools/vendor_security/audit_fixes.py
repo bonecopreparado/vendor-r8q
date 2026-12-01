@@ -467,11 +467,15 @@ def _stage_delete(plan, path, old_bytes):
 VENDOR_SECCOMP_COMPAT_SYSCALLS = (
     'mremap',
     'getrandom',
+    'madvise',
+    'memfd_create',
+    'sched_yield',
+    'eventfd2',
 )
 
 
-def patch_vendor_seccomp_policy(raw_bytes):
-    """Allow Android 17 bionic/scudo syscalls (mremap, getrandom) in vendor Codec2 seccomp policies.
+def patch_vendor_seccomp_policy(raw_bytes, companion_bytes=b''):
+    """Allow Android 17 bionic/scudo syscalls in vendor Codec2 seccomp policies.
 
     Without mremap, samsung.software.media.c2@1.0-service is killed by libminijail on startup
     (`blocked syscall: mremap`), leaving android.hardware.media.c2@1.0::IComponentStore/default
@@ -479,9 +483,10 @@ def patch_vendor_seccomp_policy(raw_bytes):
     StorageManagerService's mHandler thread forever, preventing emulated;0 from mounting at boot.
     """
     text = raw_bytes.decode('utf-8')
+    combined = text + '\n' + companion_bytes.decode('utf-8') if companion_bytes else text
     missing = [
         sc for sc in VENDOR_SECCOMP_COMPAT_SYSCALLS
-        if not re.search(rf'^\s*{re.escape(sc)}\s*:', text, flags=re.M)
+        if not re.search(rf'^\s*{re.escape(sc)}\s*:', combined, flags=re.M)
     ]
     if not missing:
         return raw_bytes
@@ -494,7 +499,7 @@ def patch_vendor_seccomp_policy(raw_bytes):
 
 
 def list_vendor_seccomp_policies(vendor_image=None):
-    """Discover Codec2/mediacodec .policy files under /etc/seccomp_policy in vendor.img."""
+    """Discover Codec2/mediacodec policy files (.policy and Samsung -policy) under /etc/seccomp_policy."""
     img = Path(vendor_image) if vendor_image is not None else ROOT / 'extracted/r8q/vendor.img'
     if not img.is_file():
         return []
@@ -516,7 +521,7 @@ def list_vendor_seccomp_policies(vendor_image=None):
         if len(parts) < 7:
             continue
         mode_oct, name = parts[2], parts[5]
-        if name in ('.', '..') or not name.endswith('.policy'):
+        if name in ('.', '..') or not name.endswith(('.policy', '-policy')):
             continue
         if not mode_oct.startswith('100'):  # regular file
             continue
@@ -556,9 +561,18 @@ def stage(plans, reader):
         _stage_replace(plans, v_plan, 'vendor', path, old, new)
         summary['vendor'].append(dict(op='replace', path=path, old_sha256=sha(old), sha256=sha(new)))
 
-    for path in list_vendor_seccomp_policies():
+    seccomp_policies = list_vendor_seccomp_policies()
+    seccomp_set = set(seccomp_policies)
+    for path in seccomp_policies:
+        if path.endswith('-ext-policy') and (path[:-len('-ext-policy')] + '-base-policy') in seccomp_set:
+            continue
         old = reader('vendor', path)
-        new = patch_vendor_seccomp_policy(old)
+        companion = b''
+        if path.endswith('-base-policy'):
+            ext_path = path[:-len('-base-policy')] + '-ext-policy'
+            if ext_path in seccomp_set:
+                companion = reader('vendor', ext_path)
+        new = patch_vendor_seccomp_policy(old, companion_bytes=companion)
         if new != old:
             _stage_replace(plans, v_plan, 'vendor', path, old, new)
             summary['vendor'].append(dict(op='replace', path=path, old_sha256=sha(old), sha256=sha(new)))

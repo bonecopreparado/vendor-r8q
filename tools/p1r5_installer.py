@@ -57,7 +57,7 @@ p1r5_cleanup() {
     if [ "$STOCK_MOUNTED" = 1 ]; then
         umount "$WORK/stock-fw" || { ui_print "ERROR: temporary read-only firmware mount could not be released."; result=1; }
     fi
-    for name in zipread probe flush-check payload.rows stock.rows immut.rows sync.spec apnhlos-sync.rows direct-probe vendor-dm; do rm -f "$WORK/$name" || result=1; done
+    for name in zipread probe flush-check payload.rows stock.rows immut.rows sync.spec apnhlos-sync.rows direct-probe vendor-dm dd.err; do rm -f "$WORK/$name" || result=1; done
     if [ -d "$WORK/apnhlos-sync" ]; then rm -rf "$WORK/apnhlos-sync" || result=1; fi
     if [ -d "$WORK/vendor-sync" ]; then rmdir "$WORK/vendor-sync" 2>/dev/null || result=1; fi
     if [ -d "$WORK/stock-fw" ]; then rmdir "$WORK/stock-fw" 2>/dev/null || result=1; fi

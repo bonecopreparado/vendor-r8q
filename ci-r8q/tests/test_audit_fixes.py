@@ -313,11 +313,12 @@ class Tests(unittest.TestCase):
 
     def test_patch_vendor_seccomp_policy_and_discovery(self):
         raw = b'futex: 1\nmmap: 1\n'
-        patched = audit_fixes.patch_vendor_seccomp_policy(raw)
+        patched = audit_fixes.patch_vendor_seccomp_policy(raw, companion_bytes=b'getrandom: 1\n')
         text = patched.decode('utf-8')
         self.assertIn('mremap: 1\n', text)
-        self.assertIn('getrandom: 1\n', text)
-        self.assertEqual(audit_fixes.patch_vendor_seccomp_policy(patched), patched)
+        self.assertIn('madvise: 1\n', text)
+        self.assertNotIn('getrandom: 1\n', text)
+        self.assertEqual(audit_fixes.patch_vendor_seccomp_policy(patched, companion_bytes=b'getrandom: 1\n'), patched)
 
         mke2fs = shutil.which('mke2fs') or shutil.which('mkfs.ext4')
         debugfs = shutil.which('debugfs')
@@ -327,9 +328,10 @@ class Tests(unittest.TestCase):
             root = Path(tmp)
             sec = root / 'tree/etc/seccomp_policy'
             sec.mkdir(parents=True)
-            (sec / 'samsung.software.media.c2@1.0-service.policy').write_text('futex: 1\n')
+            (sec / 'samsung.software.media.c2-base-policy').write_text('futex: 1\n')
+            (sec / 'samsung.software.media.c2-ext-policy').write_text('getrandom: 1\n')
             (sec / 'mediacodec.policy').write_text('futex: 1\n')
-            (sec / 'mediaextractor.policy').write_text('futex: 1\n')
+            (sec / 'mediaextractor_sec.policy').write_text('futex: 1\n')
             img = root / 'vendor.img'
             with img.open('wb') as f:
                 f.truncate(2 * 1024 * 1024)
@@ -339,7 +341,8 @@ class Tests(unittest.TestCase):
                 found,
                 [
                     '/etc/seccomp_policy/mediacodec.policy',
-                    '/etc/seccomp_policy/samsung.software.media.c2@1.0-service.policy',
+                    '/etc/seccomp_policy/samsung.software.media.c2-base-policy',
+                    '/etc/seccomp_policy/samsung.software.media.c2-ext-policy',
                 ],
             )
 
