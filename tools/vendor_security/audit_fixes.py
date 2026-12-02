@@ -211,8 +211,8 @@ def encode_vfs_cap_v2(caps):
     return struct.pack('<5I', VFS_CAP_MAGIC_REV2_EFF, perm_lo, 0, perm_hi, 0).hex()
 
 
-def clean_vendor_manifest(raw_bytes):
-    """Strip QTI StrongBox and binaryless ghost HALs from vendor manifest.xml."""
+def clean_vendor_manifest(raw_bytes, bt_audio_version=None):
+    """Strip QTI StrongBox and binaryless ghost HALs from vendor manifest.xml, and optionally register AOSP bluetooth.audio."""
     text = raw_bytes.decode('utf-8')
     # 1. Remove strongbox instance & fqname inside android.hardware.keymaster
     text = re.sub(r'^[ \t]*<instance>strongbox</instance>[ \t]*\r?\n', '', text, flags=re.M)
@@ -226,10 +226,42 @@ def clean_vendor_manifest(raw_bytes):
         return block
 
     updated = re.sub(r'[ \t]*<hal\b[^>]*>.*?</hal>[ \t]*\r?\n?', _drop_ghost, text, flags=re.S)
+    if bt_audio_version and '<name>android.hardware.bluetooth.audio</name>' not in updated:
+        bt_hal_block = (
+            '    <hal format="hidl">\n'
+            '        <name>android.hardware.bluetooth.audio</name>\n'
+            '        <transport>hwbinder</transport>\n'
+            f'        <version>{bt_audio_version}</version>\n'
+            '        <interface>\n'
+            '            <name>IBluetoothAudioProvidersFactory</name>\n'
+            '            <instance>default</instance>\n'
+            '        </interface>\n'
+            '    </hal>\n'
+        )
+        if '</manifest>' not in updated:
+            raise ValueError('Missing </manifest> closing tag in vendor manifest.xml')
+        updated = updated.replace('</manifest>', bt_hal_block + '</manifest>', 1)
     if '<instance>strongbox</instance>' in updated or '/strongbox</fqname>' in updated:
         raise ValueError('Failed to strip strongbox from vendor manifest.xml')
     if updated == text:
         raise ValueError('Vendor manifest.xml did not change as expected')
+    return updated.encode('utf-8')
+
+
+def patch_audio_policy_configuration(raw_bytes):
+    """Include bluetooth_audio_policy_configuration.xml in vendor audio_policy_configuration.xml."""
+    text = raw_bytes.decode('utf-8')
+    if 'bluetooth_audio_policy_configuration.xml' in text:
+        return raw_bytes
+    anchor = '<xi:include href="r_submix_audio_policy_configuration.xml"/>'
+    if anchor not in text:
+        raise ValueError('Expected r_submix_audio_policy_configuration.xml include in audio_policy_configuration.xml')
+    addition = (
+        '<!-- Bluetooth Audio HAL -->\n'
+        '        <xi:include href="bluetooth_audio_policy_configuration.xml"/>\n\n'
+        '        '
+    )
+    updated = text.replace(anchor, addition + anchor, 1)
     return updated.encode('utf-8')
 
 
@@ -344,24 +376,83 @@ def strip_brightness_sync(raw_bytes):
 
 
 def patch_vendor_build_prop(raw_bytes):
-    """Enable SkiaVK Vulkan HWUI and RenderEngine on Qualcomm Adreno 650 V@0502.11.5 for HyperOS 4 SystemUI."""
+    """Enable SkiaVK Vulkan HWUI/RenderEngine and r8q 120 Hz SurfaceFlinger tuning."""
     text = raw_bytes.decode('utf-8')
-    if re.search(r'^ro\.hwui\.use_vulkan=.*$', text, flags=re.M):
-        text = re.sub(r'^ro\.hwui\.use_vulkan=.*$', 'ro.hwui.use_vulkan=true', text, count=1, flags=re.M)
-    else:
-        if not text.endswith('\n'):
-            text += '\n'
-        text += 'ro.hwui.use_vulkan=true\n'
     if not text.endswith('\n'):
         text += '\n'
     for key, val in (
+        ('ro.hwui.use_vulkan', 'true'),
         ('debug.hwui.renderer', 'skiavk'),
         ('debug.renderengine.backend', 'skiavkthreaded'),
+        ('debug.sf.enable_advanced_sf_phase_offset', '1'),
+        ('debug.sf.high_fps_early_phase_offset_ns', '-4000000'),
+        ('debug.sf.high_fps_early_gl_phase_offset_ns', '-4000000'),
+        ('debug.sf.high_fps_late_sf_phase_offset_ns', '-4000000'),
+        ('debug.sf.high_fps_late_app_phase_offset_ns', '100000'),
+        ('debug.sf.disable_backpressure', '1'),
+        ('debug.sf.latch_unsignaled', '1'),
+        ('ro.surface_flinger.use_content_detection_for_refresh_rate', 'true'),
+        ('vendor.display.enable_optimize_refresh', '1'),
+        ('persist.bluetooth.a2dp_offload.disabled', 'true'),
     ):
         if re.search(rf'^{re.escape(key)}=.*$', text, flags=re.M):
             text = re.sub(rf'^{re.escape(key)}=.*$', f'{key}={val}', text, count=1, flags=re.M)
         else:
             text += f'{key}={val}\n'
+    return text.encode('utf-8')
+
+
+PRODUCT_DEVICE_FEATURES_PATHS = (
+    '/etc/device_features/umi.xml',
+    '/etc/device_features/pudding.xml',
+)
+
+
+def patch_device_features_xml(raw_bytes):
+    """Align HyperOS device_features refresh rate config with r8q's [120, 60] Hz panel.
+
+    Donor umi.xml advertises fpsList=[90, 60] and defaultFps=90, which caps
+    DisplayModeDirector at 90 Hz and forces r8q's [120, 60] Hz display onto 60 Hz
+    while breaking the HyperOS Settings refresh-rate selector.
+    """
+    text = raw_bytes.decode('utf-8')
+    fps_list_pat = re.compile(
+        r'([ \t]*)<integer-array\s+name="fpsList"\s*>.*?</integer-array>',
+        flags=re.S,
+    )
+    m_list = fps_list_pat.search(text)
+    if not m_list:
+        raise ValueError('Expected fpsList integer-array in device_features XML')
+    indent = m_list.group(1)
+    fps_block = (
+        f'{indent}<integer-array name="fpsList">\n'
+        f'{indent}    <item>120</item>\n'
+        f'{indent}    <item>60</item>\n'
+        f'{indent}</integer-array>'
+    )
+    prefix = ''
+    if not re.search(r'<bool\s+name="support_smart_fps"\s*>', text):
+        prefix += f'{indent}<bool name="support_smart_fps">true</bool>\n'
+    if not re.search(r'<integer\s+name="smart_fps_value"\s*>', text):
+        prefix += f'{indent}<integer name="smart_fps_value">120</integer>\n'
+    text = fps_list_pat.sub(lambda _: prefix + fps_block, text, count=1)
+
+    default_fps_pat = re.compile(r'<integer\s+name="defaultFps"\s*>\d+</integer>')
+    if not default_fps_pat.search(text):
+        raise ValueError('Expected defaultFps integer in device_features XML')
+    text = default_fps_pat.sub('<integer name="defaultFps">120</integer>', text, count=1)
+    text = re.sub(
+        r'<bool\s+name="support_smart_fps"\s*>(?:true|false)</bool>',
+        '<bool name="support_smart_fps">true</bool>',
+        text,
+        count=1,
+    )
+    text = re.sub(
+        r'<integer\s+name="smart_fps_value"\s*>\d+</integer>',
+        '<integer name="smart_fps_value">120</integer>',
+        text,
+        count=1,
+    )
     return text.encode('utf-8')
 
 
@@ -547,7 +638,7 @@ def list_vendor_seccomp_policies(vendor_image=None):
 RECENTS_OVERLAY_SRC = ROOT / 'patches/0008-hyperos-recents-overlay/R8qHyperOSRecentsOverlay.apk'
 RECENTS_OVERLAY_DST = '/overlay/R8qHyperOSRecentsOverlay.apk'
 RECENTS_OVERLAY_METADATA_FROM = '/overlay/framework-res__auto_generated_rro_vendor.apk'
-RECENTS_OVERLAY_SHA256 = '62cf562ff1ef04c7d8eb15ce5786faeaf0747cb47f5ba9afe9b8e8f13d008576'
+RECENTS_OVERLAY_SHA256 = 'd70f1441bf7bfdb0cf45a63fb75215ad366f1f931c7a78d7053a7aa9c2eaeaa0'
 
 
 def _stage_add(plans, plan, part, path, new_bytes, metadata_from):
@@ -576,9 +667,12 @@ def stage(plans, reader):
         _stage_delete(v_plan, path, old)
         summary['vendor'].append(dict(op='delete', path=path, old_sha256=sha(old)))
 
+    bt_ver_file = plans / 'bt-audio-version.txt'
+    bt_audio_version = bt_ver_file.read_text().strip() if bt_ver_file.is_file() else None
     for path, transform in (
         ('/build.prop', patch_vendor_build_prop),
-        ('/etc/vintf/manifest.xml', clean_vendor_manifest),
+        ('/etc/vintf/manifest.xml', lambda b: clean_vendor_manifest(b, bt_audio_version=bt_audio_version)),
+        ('/etc/audio_policy_configuration.xml', patch_audio_policy_configuration),
         ('/etc/fstab.qcom', unify_fstab_fbe2),
         ('/etc/fstab.ramplus', fix_fstab_ramplus),
         ('/ueventd.rc', fix_ueventd_rc),
@@ -656,6 +750,13 @@ def stage(plans, reader):
         _stage_replace(plans, p_plan, 'product', '/etc/build.prop', old_prop, new_prop)
         summary['product'].append(dict(op='replace', path='/etc/build.prop',
                                        old_sha256=sha(old_prop), sha256=sha(new_prop)))
+        for feat_path in PRODUCT_DEVICE_FEATURES_PATHS:
+            old_feat = reader('product', feat_path)
+            new_feat = patch_device_features_xml(old_feat)
+            if new_feat != old_feat:
+                _stage_replace(plans, p_plan, 'product', feat_path, old_feat, new_feat)
+                summary['product'].append(dict(op='replace', path=feat_path,
+                                               old_sha256=sha(old_feat), sha256=sha(new_feat)))
         p_plan_path.write_text(json.dumps(p_plan, indent=2) + '\n')
 
     return dict(status='AUDIT_FIXES_STAGED_NOT_BOOT_TESTED', hardware_boot_confirmed=False, **summary)

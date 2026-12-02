@@ -127,10 +127,10 @@ jobs:
               assert row['sha256'] == trace_file['sha256']
               assert row['old_sha256'] == trace_file['old_sha256']
           tee = json.loads((reports / 'keymaster-tee.json').read_text())
-          assert len(tee['files']) == 40 and tee['resolved_legacy_symbol'] == 'sk_delete'
+          assert len(tee['files']) >= 40 and tee['resolved_legacy_symbol'] == 'sk_delete'
           assert tee['vndk30_native_service_preserved'] is True and tee['gatekeeper_shimmed'] is True
           assert tee['legacy_libion_staged'] is True and tee['adreno_gpu_updated'] is True
-          assert tee['adreno_gpu_version'] == 'V@0762.10'
+          assert tee['adreno_gpu_version'] == 'V@0762.10' and tee['bt_audio_staged'] is True
           for row in tee['files']:
               packed = readback['vendor'][row['path']]
               assert packed['sha256'] == row['sha256'] and packed['old_sha256'] == row['old_sha256']

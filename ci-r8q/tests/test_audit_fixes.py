@@ -349,6 +349,80 @@ class Tests(unittest.TestCase):
         self.assertTrue(audit_fixes.RECENTS_OVERLAY_SRC.is_file())
         self.assertEqual(audit_fixes.sha(audit_fixes.RECENTS_OVERLAY_SRC.read_bytes()), audit_fixes.RECENTS_OVERLAY_SHA256)
 
+    def test_patch_device_features_and_120hz_tuning(self):
+        import xml.etree.ElementTree as ET
+        umi_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n<features>\n'
+            '    <integer-array name="fpsList">\n'
+            '        <item>90</item>\n'
+            '        <item>60</item>\n'
+            '    </integer-array>\n'
+            '    <integer name="defaultFps">90</integer>\n'
+            '</features>\n'
+        ).encode('utf-8')
+        patched = audit_fixes.patch_device_features_xml(umi_xml).decode('utf-8')
+        root = ET.fromstring(patched)
+        self.assertEqual([e.text for e in root.findall('./integer-array[@name="fpsList"]/item')], ['120', '60'])
+        self.assertEqual(root.find('./integer[@name="defaultFps"]').text, '120')
+        self.assertEqual(root.find('./bool[@name="support_smart_fps"]').text, 'true')
+        self.assertEqual(root.find('./integer[@name="smart_fps_value"]').text, '120')
+        # Idempotent on pudding-style XML that already has support_smart_fps
+        pudding_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n<features>\n'
+            '    <bool name="support_smart_fps">false</bool>\n'
+            '    <integer name="smart_fps_value">90</integer>\n'
+            '    <integer-array name="fpsList">\n'
+            '        <item>120</item>\n'
+            '        <item>60</item>\n'
+            '    </integer-array>\n'
+            '    <integer name="defaultFps">60</integer>\n'
+            '</features>\n'
+        ).encode('utf-8')
+        patched_p = audit_fixes.patch_device_features_xml(pudding_xml).decode('utf-8')
+        root_p = ET.fromstring(patched_p)
+        self.assertEqual(root_p.find('./integer[@name="defaultFps"]').text, '120')
+        self.assertEqual(root_p.find('./bool[@name="support_smart_fps"]').text, 'true')
+        self.assertEqual(root_p.find('./integer[@name="smart_fps_value"]').text, '120')
+        # SurfaceFlinger 120 Hz tuning in vendor/build.prop
+        vprop = audit_fixes.patch_vendor_build_prop(
+            b'debug.sf.high_fps_early_phase_offset_ns=100000\n'
+            b'ro.surface_flinger.use_content_detection_for_refresh_rate=false\n'
+        ).decode('utf-8')
+        self.assertIn('debug.sf.high_fps_early_phase_offset_ns=-4000000\n', vprop)
+        self.assertIn('debug.sf.high_fps_late_sf_phase_offset_ns=-4000000\n', vprop)
+        self.assertIn('ro.surface_flinger.use_content_detection_for_refresh_rate=true\n', vprop)
+        self.assertIn('persist.bluetooth.a2dp_offload.disabled=true\n', vprop)
+
+    def test_bluetooth_audio_policy_and_manifest(self):
+        import xml.etree.ElementTree as ET
+        policy = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<audioPolicyConfiguration version="1.0" xmlns:xi="http://www.w3.org/2001/XInclude">\n'
+            '    <modules>\n'
+            '        <xi:include href="r_submix_audio_policy_configuration.xml"/>\n'
+            '    </modules>\n'
+            '</audioPolicyConfiguration>\n'
+        ).encode('utf-8')
+        patched_policy = audit_fixes.patch_audio_policy_configuration(policy).decode('utf-8')
+        self.assertIn('<xi:include href="bluetooth_audio_policy_configuration.xml"/>', patched_policy)
+        ET.fromstring(patched_policy)
+        # Idempotent
+        self.assertEqual(audit_fixes.patch_audio_policy_configuration(patched_policy.encode('utf-8')), patched_policy.encode('utf-8'))
+
+        manifest = (
+            '<manifest version="1.0" type="device">\n'
+            '    <hal format="hidl">\n'
+            '        <name>android.hardware.keymaster</name>\n'
+            '        <instance>default</instance>\n'
+            '        <instance>strongbox</instance>\n'
+            '    </hal>\n'
+            '</manifest>\n'
+        ).encode('utf-8')
+        patched_manifest = audit_fixes.clean_vendor_manifest(manifest, bt_audio_version='2.1').decode('utf-8')
+        self.assertIn('<name>android.hardware.bluetooth.audio</name>', patched_manifest)
+        self.assertIn('<version>2.1</version>', patched_manifest)
+        ET.fromstring(patched_manifest)
+
 
 if __name__ == '__main__':
     unittest.main()

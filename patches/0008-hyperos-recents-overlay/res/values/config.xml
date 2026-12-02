@@ -2,4 +2,7 @@
 <resources>
     <!-- Bind SystemUI OverviewProxyService and ActivityTaskManager RecentTasks to HyperOS Launcher -->
     <string name="config_recentsComponentName" translatable="false">com.miui.home/com.miui.home.recents.RecentsActivity</string>
+    <!-- Samsung Galaxy S20 FE (r8q) panel modes are [120 Hz, 60 Hz]; avoid donor umi's 90 Hz cap -->
+    <integer name="config_defaultPeakRefreshRate">120</integer>
+    <integer name="config_defaultRefreshRate">120</integer>
 </resources>

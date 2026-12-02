@@ -94,6 +94,19 @@ ADRENO_VULKAN_1_3_XML = '/etc/permissions/android.hardware.vulkan.version-1_3.xm
 ADRENO_VULKAN_1_1_XML = '/etc/permissions/android.hardware.vulkan.version-1_1.xml'
 DMABUFHEAP_REQUIRED_EXPORTS = frozenset({'CreateDmabufHeapBufferAllocator', 'DmabufHeapAlloc'})
 
+# AOSP Bluetooth Audio HIDL HAL from donor umi SM8250 VNDK-30 vendor.
+# Stock Samsung r8q vendor only ships vendor.samsung.hardware.bluetooth.audio@2.1
+# and omits AOSP android.hardware.bluetooth.audio, leaving Android 17
+# com.android.bluetooth with "GetHalTransport: HAL Transport: UNKNOWN".
+BT_AUDIO_SERVICE_PATH = '/bin/hw/android.hardware.audio.service'
+BT_AUDIO_REPLACE_FILES = (
+    ('/lib/hw/audio.bluetooth.default.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib64/hw/audio.bluetooth.default.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+    ('/lib/libbluetooth_audio_session.so', b'\x7fELF\x01\x01', b'\x28\x00'),
+    ('/lib64/libbluetooth_audio_session.so', b'\x7fELF\x02\x01', b'\xb7\x00'),
+)
+BT_AUDIO_CANDIDATE_VERSIONS = ('2.1', '2.0')
+
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -339,6 +352,111 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
             metadata_sources[ADRENO_VULKAN_1_3_XML] = ADRENO_VULKAN_1_1_XML
             recorded_files.append((ADRENO_VULKAN_1_3_XML, None, sha(vk13_xml)))
 
+            # Stage AOSP Bluetooth Audio HIDL HAL (2.1 or 2.0) from donor umi VNDK-30 vendor.
+            bt_audio_version = None
+            for cand_ver in BT_AUDIO_CANDIDATE_VERSIONS:
+                cand_32 = f'/lib/hw/android.hardware.bluetooth.audio@{cand_ver}-impl.so'
+                try:
+                    impl32 = subprocess.check_output(
+                        [str(erofs), '--cat', '--path=' + cand_32, str(gpu_source)],
+                        stderr=subprocess.DEVNULL, timeout=30,
+                    )
+                except subprocess.CalledProcessError:
+                    continue
+                if impl32[:6] != b'\x7fELF\x01\x01' or impl32[18:20] != b'\x28\x00':
+                    raise ValueError('Unexpected ELF header for BT audio HAL: ' + cand_32)
+                probe = work / f'bt-audio-impl32-{cand_ver}.so'
+                probe.write_bytes(impl32)
+                _, bt_imports, _ = elf(probe)
+                if '_ZdlPvm' in bt_imports or '_ZdaPvm' in bt_imports:
+                    raise ValueError('VNDK-30 BT audio HAL introduces non-VNDK30 delete symbol: ' + cand_32)
+                bt_audio_version = cand_ver
+                local[cand_32] = impl32
+                metadata_sources[cand_32] = '/lib/hw/audio.bluetooth.default.so'
+                recorded_files.append((cand_32, None, sha(impl32)))
+                cand_64 = f'/lib64/hw/android.hardware.bluetooth.audio@{cand_ver}-impl.so'
+                try:
+                    impl64 = subprocess.check_output(
+                        [str(erofs), '--cat', '--path=' + cand_64, str(gpu_source)],
+                        stderr=subprocess.DEVNULL, timeout=30,
+                    )
+                except subprocess.CalledProcessError:
+                    impl64 = None
+                if impl64 is not None:
+                    if impl64[:6] != b'\x7fELF\x02\x01' or impl64[18:20] != b'\xb7\x00':
+                        raise ValueError('Unexpected ELF64 header for BT audio HAL: ' + cand_64)
+                    probe64 = work / f'bt-audio-impl64-{cand_ver}.so'
+                    probe64.write_bytes(impl64)
+                    _, bt64_imports, _ = elf(probe64)
+                    if '_ZdlPvm' in bt64_imports or '_ZdaPvm' in bt64_imports:
+                        raise ValueError('VNDK-30 BT audio HAL introduces non-VNDK30 delete symbol: ' + cand_64)
+                    local[cand_64] = impl64
+                    metadata_sources[cand_64] = '/lib64/hw/audio.bluetooth.default.so'
+                    recorded_files.append((cand_64, None, sha(impl64)))
+                for iface_dir, ident, mach, meta_src in (
+                    ('/lib', b'\x7fELF\x01\x01', b'\x28\x00', '/lib/libbluetooth_audio_session.so'),
+                    ('/lib64', b'\x7fELF\x02\x01', b'\xb7\x00', '/lib64/libbluetooth_audio_session.so'),
+                ):
+                    iface_path = f'{iface_dir}/android.hardware.bluetooth.audio@{cand_ver}.so'
+                    try:
+                        iface_bytes = subprocess.check_output(
+                            [str(erofs), '--cat', '--path=' + iface_path, str(gpu_source)],
+                            stderr=subprocess.DEVNULL, timeout=30,
+                        )
+                    except subprocess.CalledProcessError:
+                        continue
+                    if iface_bytes[:6] != ident or iface_bytes[18:20] != mach:
+                        raise ValueError('Unexpected ELF header for BT audio interface lib: ' + iface_path)
+                    local[iface_path] = iface_bytes
+                    metadata_sources[iface_path] = meta_src
+                    recorded_files.append((iface_path, None, sha(iface_bytes)))
+                break
+
+            if bt_audio_version is None:
+                raise ValueError('Donor umi vendor missing android.hardware.bluetooth.audio@2.{0,1}-impl.so')
+
+            for idx, (path, elf_ident, elf_machine) in enumerate(BT_AUDIO_REPLACE_FILES):
+                if any(row['path'] == path for row in plan['operations']):
+                    raise ValueError('Vendor path already staged: ' + path)
+                old_bt = reader('vendor', path)
+                try:
+                    new_bt = subprocess.check_output(
+                        [str(erofs), '--cat', '--path=' + path, str(gpu_source)],
+                        stderr=subprocess.DEVNULL, timeout=30,
+                    )
+                except subprocess.CalledProcessError:
+                    continue
+                if new_bt[:6] != elf_ident or new_bt[18:20] != elf_machine:
+                    raise ValueError('Unexpected ELF header for BT audio lib: ' + path)
+                bt_probe = work / f'bt-audio-rep-{idx}.so'
+                bt_probe.write_bytes(new_bt)
+                _, bt_rep_imports, _ = elf(bt_probe)
+                if '_ZdlPvm' in bt_rep_imports or '_ZdaPvm' in bt_rep_imports:
+                    raise ValueError('VNDK-30 BT audio lib introduces non-VNDK30 delete symbol: ' + path)
+                local[path] = new_bt
+                recorded_files.append((path, sha(old_bt), sha(new_bt)))
+
+            old_audio_svc = reader('vendor', BT_AUDIO_SERVICE_PATH)
+            if b'android.hardware.bluetooth.audio' not in old_audio_svc:
+                new_audio_svc = subprocess.check_output(
+                    [str(erofs), '--cat', '--path=' + BT_AUDIO_SERVICE_PATH, str(gpu_source)],
+                    timeout=30,
+                )
+                if new_audio_svc[:6] != old_audio_svc[:6] or new_audio_svc[18:20] != old_audio_svc[18:20]:
+                    raise ValueError('Donor android.hardware.audio.service ELF ABI mismatch')
+                if b'android.hardware.bluetooth.audio' not in new_audio_svc:
+                    raise ValueError('Donor android.hardware.audio.service does not reference AOSP bluetooth.audio')
+                svc_probe = work / 'audio-service-new'
+                svc_probe.write_bytes(new_audio_svc)
+                _, svc_imports, _ = elf(svc_probe)
+                if '_ZdlPvm' in svc_imports or '_ZdaPvm' in svc_imports:
+                    raise ValueError('Donor android.hardware.audio.service introduces non-VNDK30 delete symbol')
+                local[BT_AUDIO_SERVICE_PATH] = new_audio_svc
+                recorded_files.append((BT_AUDIO_SERVICE_PATH, sha(old_audio_svc), sha(new_audio_svc)))
+            (plans / 'bt-audio-version.txt').write_text(bt_audio_version + '\n')
+        else:
+            bt_audio_version = None
+
     for path, original, digest in recorded_files:
         relative = 'candidate/vendor' + path
         destination = plans / relative
@@ -357,6 +475,8 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
                 legacy_libion_staged=True,
                 adreno_gpu_updated=True,
                 adreno_gpu_version=adreno_gpu_version,
+                bt_audio_staged=bool(bt_audio_version),
+                bt_audio_version=bt_audio_version,
                 system_libion_files=system_libion_files,
                 files=[dict(path=path, old_sha256=old, sha256=new) for path, old, new in recorded_files])
 
