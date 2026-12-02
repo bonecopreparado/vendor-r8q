@@ -353,18 +353,24 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
             recorded_files.append((ADRENO_VULKAN_1_3_XML, None, sha(vk13_xml)))
 
             # Stage AOSP Bluetooth Audio HIDL HAL (2.1 or 2.0) from donor umi VNDK-30 vendor.
-            bt_audio_version = None
-            for cand_ver in BT_AUDIO_CANDIDATE_VERSIONS:
-                cand_32 = f'/lib/hw/android.hardware.bluetooth.audio@{cand_ver}-impl.so'
+            def _erofs_cat_optional(img, path):
                 try:
-                    impl32 = subprocess.check_output(
-                        [str(erofs), '--cat', '--path=' + cand_32, str(gpu_source)],
+                    out = subprocess.check_output(
+                        [str(erofs), '--cat', '--path=' + path, str(img)],
                         stderr=subprocess.DEVNULL, timeout=30,
                     )
                 except subprocess.CalledProcessError:
+                    return None
+                return out if out else None
+
+            bt_audio_version = None
+            for cand_ver in BT_AUDIO_CANDIDATE_VERSIONS:
+                cand_32 = f'/lib/hw/android.hardware.bluetooth.audio@{cand_ver}-impl.so'
+                impl32 = _erofs_cat_optional(gpu_source, cand_32)
+                if impl32 is None:
                     continue
                 if impl32[:6] != b'\x7fELF\x01\x01' or impl32[18:20] != b'\x28\x00':
-                    raise ValueError('Unexpected ELF header for BT audio HAL: ' + cand_32)
+                    raise ValueError(f'Unexpected ELF header for BT audio HAL: {cand_32} (len={len(impl32)})')
                 probe = work / f'bt-audio-impl32-{cand_ver}.so'
                 probe.write_bytes(impl32)
                 _, bt_imports, _ = elf(probe)
@@ -375,13 +381,7 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
                 metadata_sources[cand_32] = '/lib/hw/audio.bluetooth.default.so'
                 recorded_files.append((cand_32, None, sha(impl32)))
                 cand_64 = f'/lib64/hw/android.hardware.bluetooth.audio@{cand_ver}-impl.so'
-                try:
-                    impl64 = subprocess.check_output(
-                        [str(erofs), '--cat', '--path=' + cand_64, str(gpu_source)],
-                        stderr=subprocess.DEVNULL, timeout=30,
-                    )
-                except subprocess.CalledProcessError:
-                    impl64 = None
+                impl64 = _erofs_cat_optional(gpu_source, cand_64)
                 if impl64 is not None:
                     if impl64[:6] != b'\x7fELF\x02\x01' or impl64[18:20] != b'\xb7\x00':
                         raise ValueError('Unexpected ELF64 header for BT audio HAL: ' + cand_64)
@@ -398,12 +398,8 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
                     ('/lib64', b'\x7fELF\x02\x01', b'\xb7\x00', '/lib64/libbluetooth_audio_session.so'),
                 ):
                     iface_path = f'{iface_dir}/android.hardware.bluetooth.audio@{cand_ver}.so'
-                    try:
-                        iface_bytes = subprocess.check_output(
-                            [str(erofs), '--cat', '--path=' + iface_path, str(gpu_source)],
-                            stderr=subprocess.DEVNULL, timeout=30,
-                        )
-                    except subprocess.CalledProcessError:
+                    iface_bytes = _erofs_cat_optional(gpu_source, iface_path)
+                    if iface_bytes is None:
                         continue
                     if iface_bytes[:6] != ident or iface_bytes[18:20] != mach:
                         raise ValueError('Unexpected ELF header for BT audio interface lib: ' + iface_path)
@@ -419,12 +415,8 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
                 if any(row['path'] == path for row in plan['operations']):
                     raise ValueError('Vendor path already staged: ' + path)
                 old_bt = reader('vendor', path)
-                try:
-                    new_bt = subprocess.check_output(
-                        [str(erofs), '--cat', '--path=' + path, str(gpu_source)],
-                        stderr=subprocess.DEVNULL, timeout=30,
-                    )
-                except subprocess.CalledProcessError:
+                new_bt = _erofs_cat_optional(gpu_source, path)
+                if new_bt is None:
                     continue
                 if new_bt[:6] != elf_ident or new_bt[18:20] != elf_machine:
                     raise ValueError('Unexpected ELF header for BT audio lib: ' + path)
