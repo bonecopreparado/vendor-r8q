@@ -376,6 +376,7 @@ class Tests(unittest.TestCase):
             '        <item>60</item>\n'
             '    </integer-array>\n'
             '    <integer name="defaultFps">60</integer>\n'
+            '    <bool name="support_tee_face_unlock">true</bool>\n'
             '</features>\n'
         ).encode('utf-8')
         patched_p = audit_fixes.patch_device_features_xml(pudding_xml).decode('utf-8')
@@ -383,6 +384,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(root_p.find('./integer[@name="defaultFps"]').text, '120')
         self.assertEqual(root_p.find('./bool[@name="support_smart_fps"]').text, 'true')
         self.assertEqual(root_p.find('./integer[@name="smart_fps_value"]').text, '120')
+        self.assertEqual(root_p.find('./bool[@name="support_tee_face_unlock"]').text, 'false')
         # SurfaceFlinger 120 Hz tuning in vendor/build.prop
         vprop = audit_fixes.patch_vendor_build_prop(
             b'debug.sf.high_fps_early_phase_offset_ns=100000\n'

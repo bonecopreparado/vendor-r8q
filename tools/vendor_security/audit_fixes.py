@@ -453,7 +453,16 @@ def patch_device_features_xml(raw_bytes):
         text,
         count=1,
     )
+    text = re.sub(
+        r'<bool\s+name="support_tee_face_unlock"\s*>true</bool>',
+        '<bool name="support_tee_face_unlock">false</bool>',
+        text,
+        count=1,
+    )
     return text.encode('utf-8')
+
+
+PRODUCT_R8Q_DEVICE_FEATURES_PATH = '/etc/device_features/r8q.xml'
 
 
 def add_bpf_override(raw_bytes):
@@ -750,13 +759,24 @@ def stage(plans, reader):
         _stage_replace(plans, p_plan, 'product', '/etc/build.prop', old_prop, new_prop)
         summary['product'].append(dict(op='replace', path='/etc/build.prop',
                                        old_sha256=sha(old_prop), sha256=sha(new_prop)))
+        r8q_feat = None
         for feat_path in PRODUCT_DEVICE_FEATURES_PATHS:
             old_feat = reader('product', feat_path)
             new_feat = patch_device_features_xml(old_feat)
+            if feat_path == '/etc/device_features/pudding.xml':
+                r8q_feat = new_feat
             if new_feat != old_feat:
                 _stage_replace(plans, p_plan, 'product', feat_path, old_feat, new_feat)
                 summary['product'].append(dict(op='replace', path=feat_path,
                                                old_sha256=sha(old_feat), sha256=sha(new_feat)))
+        if r8q_feat is not None:
+            _stage_add(
+                plans, p_plan, 'product', PRODUCT_R8Q_DEVICE_FEATURES_PATH,
+                r8q_feat, '/etc/device_features/pudding.xml',
+            )
+            summary['product'].append(dict(
+                op='add', path=PRODUCT_R8Q_DEVICE_FEATURES_PATH, sha256=sha(r8q_feat),
+            ))
         p_plan_path.write_text(json.dumps(p_plan, indent=2) + '\n')
 
     return dict(status='AUDIT_FIXES_STAGED_NOT_BOOT_TESTED', hardware_boot_confirmed=False, **summary)

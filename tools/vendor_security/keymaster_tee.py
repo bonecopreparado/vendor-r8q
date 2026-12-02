@@ -449,6 +449,26 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
         else:
             bt_audio_version = None
 
+        # Read-only probe of LineageOS 24.0 Samsung AIDL fingerprint service for next-step ABI planning.
+        fp_probe_info = None
+        try:
+            fp_bin = subprocess.check_output(
+                [str(erofs), '--cat', '--path=/bin/hw/android.hardware.biometrics.fingerprint-service.samsung', str(work / 'vendor.img')],
+                stderr=subprocess.DEVNULL, timeout=30,
+            )
+            if fp_bin and fp_bin[:4] == b'\x7fELF':
+                fp_file = work / 'lineage-fp-service'
+                fp_file.write_bytes(fp_bin)
+                fp_deps, fp_imports, _ = elf(fp_file)
+                fp_probe_info = dict(
+                    size=len(fp_bin),
+                    deps=fp_deps,
+                    has_zdlpvm=('_ZdlPvm' in fp_imports),
+                    has_zdapvm=('_ZdaPvm' in fp_imports),
+                )
+        except Exception:
+            fp_probe_info = None
+
     for path, original, digest in recorded_files:
         relative = 'candidate/vendor' + path
         destination = plans / relative
@@ -469,6 +489,7 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
                 adreno_gpu_version=adreno_gpu_version,
                 bt_audio_staged=bool(bt_audio_version),
                 bt_audio_version=bt_audio_version,
+                fingerprint_lineage_probe=fp_probe_info,
                 system_libion_files=system_libion_files,
                 files=[dict(path=path, old_sha256=old, sha256=new) for path, old, new in recorded_files])
 
