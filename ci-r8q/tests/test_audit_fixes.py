@@ -466,6 +466,7 @@ class Tests(unittest.TestCase):
         self.assertIn('u:object_r:hal_fingerprint_default_exec:s0', fc)
         pc = audit_fixes.patch_vendor_property_contexts(b'persist.vendor.sys.\tu:object_r:vendor_system_prop:s0\n').decode('utf-8')
         self.assertIn('persist.vendor.sys.fp.\tu:object_r:vendor_public_vendor_default_prop:s0\n', pc)
+        self.assertIn('ro.hardware.fp.\tu:object_r:vendor_public_vendor_default_prop:s0\n', pc)
 
 
 if __name__ == '__main__':

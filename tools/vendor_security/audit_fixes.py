@@ -562,17 +562,19 @@ def patch_vendor_file_contexts(raw_bytes):
 
 
 def patch_vendor_property_contexts(raw_bytes):
-    """Expose HyperOS fingerprint/FOD persist.vendor.sys.fp.* properties as vendor_public_vendor_default_prop.
+    """Expose HyperOS fingerprint/FOD properties as vendor_public_vendor_default_prop.
 
     Samsung's stock vendor_property_contexts maps persist.vendor.sys.* to
-    vendor_system_prop, which blocks system_server/Settings/SystemUI from reading
-    persist.vendor.sys.fp.vendor (causing isFpHardwareDetected() to return false).
+    vendor_system_prop and ro.hardware.fp.* to vendor_default_prop, blocking
+    system_server/Settings/SystemUI from reading persist.vendor.sys.fp.vendor
+    and ro.hardware.fp.fod (causing isFpHardwareDetected/getIsFod to return false).
     """
     text = raw_bytes.decode('utf-8')
-    if not re.search(r'^persist\.vendor\.sys\.fp\.\s+', text, flags=re.M):
-        if text and not text.endswith('\n'):
-            text += '\n'
-        text += 'persist.vendor.sys.fp.\tu:object_r:vendor_public_vendor_default_prop:s0\n'
+    for prefix in ('persist.vendor.sys.fp.', 'ro.hardware.fp.'):
+        if not re.search(rf'^{re.escape(prefix)}\s+', text, flags=re.M):
+            if text and not text.endswith('\n'):
+                text += '\n'
+            text += f'{prefix}\tu:object_r:vendor_public_vendor_default_prop:s0\n'
     return text.encode('utf-8')
 
 
