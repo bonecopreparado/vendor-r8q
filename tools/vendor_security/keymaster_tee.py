@@ -170,9 +170,16 @@ FP_AIDL_ELF_FILES = (
     ('/lib64/android.hardware.biometrics.common.util.so',
      '/lib64/android.hardware.biometrics.common.util.so',
      '/lib64/libbauthserver.so'),
+    ('/lib64/android.hardware.keymaster-V4-ndk.so',
+     '/lib64/android.hardware.keymaster-V4-ndk.so',
+     '/lib64/libbauthserver.so'),
     ('/lib64/libc++.so', '/lib64/libf++.so', '/lib64/libbauthserver.so'),
     ('/lib64/libbase.so', '/lib64/libfbas.so', '/lib64/libbauthserver.so'),
 )
+FP_AIDL_ALLOWED_SYSTEM_DEPS = frozenset({
+    'libc.so', 'libm.so', 'libdl.so', 'liblog.so',
+    'libbinder_ndk.so', 'libhardware.so',
+})
 FP_AIDL_CONFIG_FILES = (
     ('/etc/init/android.hardware.biometrics.fingerprint-service.samsung.rc',
      '/etc/init/vendor.samsung.hardware.biometrics.fingerprint@3.0-service.rc'),
@@ -541,6 +548,13 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
             local[dst_path] = patched_elf
             metadata_sources[dst_path] = meta_src
             recorded_files.append((dst_path, None, sha(patched_elf)))
+
+        staged_fp_libs = {Path(p).name for p in fp_elf_deps if p.startswith('/lib64/')}
+        allowed_fp_deps = FP_AIDL_ALLOWED_SYSTEM_DEPS | staged_fp_libs
+        for dst_path, deps in fp_elf_deps.items():
+            missing_deps = [d for d in deps if d not in allowed_fp_deps]
+            if missing_deps:
+                raise ValueError(f'Missing transitive DT_NEEDED for {dst_path}: {missing_deps}')
 
         for cfg_path, meta_src in FP_AIDL_CONFIG_FILES:
             if any(row['path'] == cfg_path for row in plan['operations']) or cfg_path in local:
