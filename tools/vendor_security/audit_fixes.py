@@ -561,6 +561,21 @@ def patch_vendor_file_contexts(raw_bytes):
     return text.encode('utf-8')
 
 
+def patch_vendor_property_contexts(raw_bytes):
+    """Expose HyperOS fingerprint/FOD persist.vendor.sys.fp.* properties as vendor_public_vendor_default_prop.
+
+    Samsung's stock vendor_property_contexts maps persist.vendor.sys.* to
+    vendor_system_prop, which blocks system_server/Settings/SystemUI from reading
+    persist.vendor.sys.fp.vendor (causing isFpHardwareDetected() to return false).
+    """
+    text = raw_bytes.decode('utf-8')
+    if not re.search(r'^persist\.vendor\.sys\.fp\.\s+', text, flags=re.M):
+        if text and not text.endswith('\n'):
+            text += '\n'
+        text += 'persist.vendor.sys.fp.\tu:object_r:vendor_public_vendor_default_prop:s0\n'
+    return text.encode('utf-8')
+
+
 def _stage_replace(plans, plan, part, path, old_bytes, new_bytes):
     relative = f'candidate/{part}{path}'
     dest = plans / relative
@@ -708,6 +723,7 @@ def stage(plans, reader):
         ('/ueventd.rc', fix_ueventd_rc),
         ('/etc/selinux/vendor_sepolicy.cil', patch_vendor_sepolicy_cil),
         ('/etc/selinux/vendor_file_contexts', patch_vendor_file_contexts),
+        ('/etc/selinux/vendor_property_contexts', patch_vendor_property_contexts),
     ):
         old = reader('vendor', path)
         new = transform(old)
