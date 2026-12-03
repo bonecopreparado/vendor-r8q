@@ -153,6 +153,72 @@ def reorder_needed_vndk30(data, first_lib='libskeymaster4device.so', second_lib=
     return bytes(patched)
 
 
+FP_AIDL_STRTAB_RENAMES = {
+    'libc++.so': 'libf++.so',
+    'libbase.so': 'libfbas.so',
+}
+FP_AIDL_ELF_FILES = (
+    ('/bin/hw/android.hardware.biometrics.fingerprint-service.samsung',
+     '/bin/hw/android.hardware.biometrics.fingerprint-service.samsung',
+     '/bin/hw/vendor.samsung.hardware.biometrics.fingerprint@3.0-service'),
+    ('/lib64/android.hardware.biometrics.fingerprint-V4-ndk.so',
+     '/lib64/android.hardware.biometrics.fingerprint-V4-ndk.so',
+     '/lib64/libbauthserver.so'),
+    ('/lib64/android.hardware.biometrics.common-V4-ndk.so',
+     '/lib64/android.hardware.biometrics.common-V4-ndk.so',
+     '/lib64/libbauthserver.so'),
+    ('/lib64/android.hardware.biometrics.common.util.so',
+     '/lib64/android.hardware.biometrics.common.util.so',
+     '/lib64/libbauthserver.so'),
+    ('/lib64/libc++.so', '/lib64/libf++.so', '/lib64/libbauthserver.so'),
+    ('/lib64/libbase.so', '/lib64/libfbas.so', '/lib64/libbauthserver.so'),
+)
+FP_AIDL_CONFIG_FILES = (
+    ('/etc/init/android.hardware.biometrics.fingerprint-service.samsung.rc',
+     '/etc/init/vendor.samsung.hardware.biometrics.fingerprint@3.0-service.rc'),
+    ('/etc/vintf/manifest/android.hardware.biometrics.fingerprint-service.samsung.xml',
+     '/etc/vintf/manifest/manifest.xml'),
+    ('/etc/permissions/android.hardware.fingerprint.xml',
+     '/etc/permissions/android.hardware.bluetooth.xml'),
+)
+
+
+def patch_elf_dt_strtab(data, replacements):
+    """Rename same-length DT_NEEDED / DT_SONAME entries in-place inside ELF64 LE .dynstr."""
+    if len(data) < 64 or data[:6] != b'\x7fELF\x02\x01' or data[18:20] != b'\xb7\x00':
+        raise ValueError('Expected AArch64 ELF64 binary')
+    for old_name, new_name in replacements.items():
+        if len(old_name.encode('ascii')) != len(new_name.encode('ascii')):
+            raise ValueError(f'DT_STRTAB rename length mismatch: {old_name!r} -> {new_name!r}')
+    shoff = struct.unpack_from('<Q', data, 40)[0]
+    shentsize, shnum = struct.unpack_from('<HH', data, 58)
+    if shentsize < 64 or shoff + shentsize * shnum > len(data):
+        raise ValueError('Invalid ELF section header table')
+    dyn_hdr = None
+    for i in range(shnum):
+        hdr = struct.unpack_from('<IIQQQQIIQQ', data, shoff + i * shentsize)
+        if hdr[1] == 6:  # SHT_DYNAMIC
+            dyn_hdr = hdr
+            break
+    if dyn_hdr is None:
+        raise ValueError('Missing SHT_DYNAMIC section')
+    _, _, _, _, dyn_off, dyn_size, str_idx, _, _, _ = dyn_hdr
+    _, _, _, _, str_off, str_size, _, _, _, _ = struct.unpack_from('<IIQQQQIIQQ', data, shoff + str_idx * shentsize)
+    patched = bytearray(data)
+    for off in range(0, dyn_size, 16):
+        d_tag, d_val = struct.unpack_from('<QQ', data, dyn_off + off)
+        if d_tag not in (1, 14):  # DT_NEEDED, DT_SONAME
+            continue
+        if d_val >= str_size:
+            continue
+        end = data.index(b'\x00', str_off + d_val, str_off + str_size)
+        name = data[str_off + d_val:end].decode('ascii')
+        if name in replacements:
+            new_bytes = replacements[name].encode('ascii')
+            patched[str_off + d_val:end] = new_bytes
+    return bytes(patched)
+
+
 def elf(path):
     dynamic = subprocess.check_output(['readelf', '-dW', str(path)], text=True)
     symbols = subprocess.check_output(['readelf', '--dyn-syms', '--wide', str(path)], text=True)
@@ -449,25 +515,45 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
         else:
             bt_audio_version = None
 
-        # Read-only probe of LineageOS 24.0 Samsung AIDL fingerprint service for next-step ABI planning.
-        fp_probe_info = None
-        try:
-            fp_bin = subprocess.check_output(
-                [str(erofs), '--cat', '--path=/bin/hw/android.hardware.biometrics.fingerprint-service.samsung', str(work / 'vendor.img')],
-                stderr=subprocess.DEVNULL, timeout=30,
+        # Stage LineageOS 24.0 Samsung AIDL fingerprint service (wraps Samsung's
+        # libbauthserver.so for Goodix GW9558 UDFPS). Isolate its Android 16/17
+        # libc++.so (_ZdlPvm) and libbase.so under same-length aliases libf++.so
+        # and libfbas.so so VNDK-30 vendor HALs remain untouched.
+        fp_elf_deps = {}
+        for idx, (src_path, dst_path, meta_src) in enumerate(FP_AIDL_ELF_FILES):
+            if any(row['path'] == dst_path for row in plan['operations']) or dst_path in local:
+                raise ValueError('Vendor path already staged: ' + dst_path)
+            raw_elf = subprocess.check_output(
+                [str(erofs), '--cat', '--path=' + src_path, str(work / 'vendor.img')],
+                timeout=30,
             )
-            if fp_bin and fp_bin[:4] == b'\x7fELF':
-                fp_file = work / 'lineage-fp-service'
-                fp_file.write_bytes(fp_bin)
-                fp_deps, fp_imports, _ = elf(fp_file)
-                fp_probe_info = dict(
-                    size=len(fp_bin),
-                    deps=fp_deps,
-                    has_zdlpvm=('_ZdlPvm' in fp_imports),
-                    has_zdapvm=('_ZdaPvm' in fp_imports),
-                )
-        except Exception:
-            fp_probe_info = None
+            if not raw_elf or raw_elf[:6] != b'\x7fELF\x02\x01' or raw_elf[18:20] != b'\xb7\x00':
+                raise ValueError('Unexpected LineageOS fingerprint ELF payload: ' + src_path)
+            patched_elf = patch_elf_dt_strtab(raw_elf, FP_AIDL_STRTAB_RENAMES)
+            probe = work / f'fp-aidl-{idx}.elf'
+            probe.write_bytes(patched_elf)
+            deps, _, exports = elf(probe)
+            if 'libc++.so' in deps or 'libbase.so' in deps:
+                raise ValueError(f'Unisolated VNDK-36 dep remaining in {dst_path}: {deps}')
+            if dst_path == '/lib64/libf++.so' and '_ZdlPvm' not in exports:
+                raise ValueError('libf++.so missing expected _ZdlPvm export')
+            fp_elf_deps[dst_path] = deps
+            local[dst_path] = patched_elf
+            metadata_sources[dst_path] = meta_src
+            recorded_files.append((dst_path, None, sha(patched_elf)))
+
+        for cfg_path, meta_src in FP_AIDL_CONFIG_FILES:
+            if any(row['path'] == cfg_path for row in plan['operations']) or cfg_path in local:
+                raise ValueError('Vendor path already staged: ' + cfg_path)
+            cfg_bytes = subprocess.check_output(
+                [str(erofs), '--cat', '--path=' + cfg_path, str(work / 'vendor.img')],
+                timeout=30,
+            )
+            if not cfg_bytes:
+                raise ValueError('Missing LineageOS fingerprint config: ' + cfg_path)
+            local[cfg_path] = cfg_bytes
+            metadata_sources[cfg_path] = meta_src
+            recorded_files.append((cfg_path, None, sha(cfg_bytes)))
 
     for path, original, digest in recorded_files:
         relative = 'candidate/vendor' + path
@@ -489,7 +575,8 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
                 adreno_gpu_version=adreno_gpu_version,
                 bt_audio_staged=bool(bt_audio_version),
                 bt_audio_version=bt_audio_version,
-                fingerprint_lineage_probe=fp_probe_info,
+                fingerprint_aidl_staged=True,
+                fingerprint_elf_deps=fp_elf_deps,
                 system_libion_files=system_libion_files,
                 files=[dict(path=path, old_sha256=old, sha256=new) for path, old, new in recorded_files])
 

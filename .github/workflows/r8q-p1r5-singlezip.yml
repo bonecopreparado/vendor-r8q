@@ -131,11 +131,14 @@ jobs:
           assert tee['vndk30_native_service_preserved'] is True and tee['gatekeeper_shimmed'] is True
           assert tee['legacy_libion_staged'] is True and tee['adreno_gpu_updated'] is True
           assert tee['adreno_gpu_version'] == 'V@0762.10' and tee['bt_audio_staged'] is True
+          assert tee['fingerprint_aidl_staged'] is True
           for row in tee['files']:
               packed = readback['vendor'][row['path']]
               assert packed['sha256'] == row['sha256'] and packed['old_sha256'] == row['old_sha256']
           assert readback['vendor']['/bin/hw/android.hardware.keymaster@4.0-service']['metadata']['xattrs']['security.selinux'].startswith(
               b'u:object_r:hal_keymaster_default_exec:s0'.hex())
+          assert readback['vendor']['/bin/hw/android.hardware.biometrics.fingerprint-service.samsung']['metadata']['xattrs']['security.selinux'].startswith(
+              b'u:object_r:hal_fingerprint_default_exec:s0'.hex())
           for sphal in ('/lib64/libion.so', '/lib64/hw/vulkan.adreno.so', '/lib64/libllvm-qgl.so', '/lib64/libdmabufheap.so'):
               assert readback['vendor'][sphal]['metadata']['xattrs']['security.selinux'].startswith(
                   b'u:object_r:same_process_hal_file:s0'.hex())

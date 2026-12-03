@@ -53,9 +53,11 @@ VENDOR_DELETE_PATHS = (
     '/etc/permissions/android.hardware.strongbox_keystore.xml',
     '/bin/brightness_sync.sh',
     '/apex/com.samsung.android.wifi.broadcom.signed.apex',
+    '/etc/init/vendor.samsung.hardware.biometrics.fingerprint@3.0-service.rc',
 )
 
 GHOST_VINTF_HALS = frozenset({
+    'android.hardware.biometrics.fingerprint',
     'android.hardware.contexthub',
     'android.hardware.radio.deprecated',
     'vendor.qti.hardware.mwqemadapter',
@@ -63,6 +65,7 @@ GHOST_VINTF_HALS = frozenset({
     'vendor.qti.hardware.radio.qtiradio',
     'vendor.qti.hardware.radio.uim_remote_server',
     'vendor.qti.hardware.soter',
+    'vendor.samsung.hardware.biometrics.fingerprint',
 })
 
 ODM_DELETE_PATHS = (
@@ -394,6 +397,13 @@ def patch_vendor_build_prop(raw_bytes):
         ('ro.surface_flinger.use_content_detection_for_refresh_rate', 'true'),
         ('vendor.display.enable_optimize_refresh', '1'),
         ('persist.bluetooth.a2dp_offload.disabled', 'true'),
+        ('ro.vendor.fingerprint.type', 'udfps_optical'),
+        ('ro.vendor.fingerprint.screen_off_press_delay', '200'),
+        ('ro.vendor.fingerprint.sensor_location', '540|2144|100'),
+        ('ro.vendor.fingerprint.request_touch_event', 'true'),
+        ('ro.hardware.fp.fod', 'true'),
+        ('persist.vendor.sys.fp.fod.location.X_Y', '440,2044'),
+        ('persist.vendor.sys.fp.fod.size.width_height', '200,200'),
     ):
         if re.search(rf'^{re.escape(key)}=.*$', text, flags=re.M):
             text = re.sub(rf'^{re.escape(key)}=.*$', f'{key}={val}', text, count=1, flags=re.M)
@@ -532,6 +542,9 @@ def patch_vendor_file_contexts(raw_bytes):
     for lib in ('libion', 'libllvm-qgl', 'libdmabufheap'):
         if not re.search(rf'^/vendor/lib\(64\)\?/{re.escape(lib)}\\\.so\s+', text, flags=re.M):
             additions.append(rf'/vendor/lib(64)?/{lib}\.so' + '\tu:object_r:same_process_hal_file:s0')
+    fp_bin_fc = r'/vendor/bin/hw/android\.hardware\.biometrics\.fingerprint-service\.samsung'
+    if not re.search(rf'^{re.escape(fp_bin_fc)}\s+', text, flags=re.M):
+        additions.append(fp_bin_fc + '\tu:object_r:hal_fingerprint_default_exec:s0')
     if not additions:
         return raw_bytes
     if not text.endswith('\n'):

@@ -425,6 +425,46 @@ class Tests(unittest.TestCase):
         self.assertIn('<version>2.1</version>', patched_manifest)
         ET.fromstring(patched_manifest)
 
+    def test_fingerprint_aidl_elf_strtab_rename_and_props(self):
+        # Build minimal ELF64 LE with .dynstr and .dynamic containing DT_NEEDED + DT_SONAME
+        strtab = b'\x00libc++.so\x00libbase.so\x00liblog.so\x00'
+        off_cpp = strtab.index(b'libc++.so')
+        off_base = strtab.index(b'libbase.so')
+        off_log = strtab.index(b'liblog.so')
+        dyn = (
+            struct.pack('<QQ', 14, off_base) +  # DT_SONAME = libbase.so
+            struct.pack('<QQ', 1, off_cpp) +    # DT_NEEDED = libc++.so
+            struct.pack('<QQ', 1, off_log) +    # DT_NEEDED = liblog.so
+            struct.pack('<QQ', 0, 0)
+        )
+        ehdr = bytearray(64)
+        ehdr[0:6] = b'\x7fELF\x02\x01'
+        ehdr[18:20] = b'\xb7\x00'
+        str_off = 64
+        dyn_off = str_off + len(strtab)
+        sh_off = dyn_off + len(dyn)
+        struct.pack_into('<Q', ehdr, 40, sh_off)
+        struct.pack_into('<HH', ehdr, 58, 64, 3)
+        sh_null = bytes(64)
+        sh_str = struct.pack('<IIQQQQIIQQ', 0, 3, 0, 0, str_off, len(strtab), 0, 0, 1, 0)
+        sh_dyn = struct.pack('<IIQQQQIIQQ', 0, 6, 0, 0, dyn_off, len(dyn), 1, 0, 8, 16)
+        raw = bytes(ehdr) + strtab + dyn + sh_null + sh_str + sh_dyn
+        patched = keymaster_tee.patch_elf_dt_strtab(raw, keymaster_tee.FP_AIDL_STRTAB_RENAMES)
+        self.assertEqual(len(patched), len(raw))
+        self.assertIn(b'libf++.so\x00', patched)
+        self.assertIn(b'libfbas.so\x00', patched)
+        self.assertIn(b'liblog.so\x00', patched)
+        self.assertNotIn(b'libc++.so\x00', patched)
+        self.assertNotIn(b'libbase.so\x00', patched)
+
+        vprop = audit_fixes.patch_vendor_build_prop(b'ro.vendor.test=1\n').decode('utf-8')
+        self.assertIn('ro.vendor.fingerprint.type=udfps_optical\n', vprop)
+        self.assertIn('ro.vendor.fingerprint.sensor_location=540|2144|100\n', vprop)
+        self.assertIn('ro.hardware.fp.fod=true\n', vprop)
+        fc = audit_fixes.patch_vendor_file_contexts(b'/dev/ion\tu:object_r:ion_device:s0\n').decode('utf-8')
+        self.assertIn(r'/vendor/bin/hw/android\.hardware\.biometrics\.fingerprint-service\.samsung', fc)
+        self.assertIn('u:object_r:hal_fingerprint_default_exec:s0', fc)
+
 
 if __name__ == '__main__':
     unittest.main()
