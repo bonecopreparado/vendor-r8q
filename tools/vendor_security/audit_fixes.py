@@ -477,6 +477,12 @@ def patch_device_features_xml(raw_bytes):
         text,
         count=1,
     )
+    text = re.sub(
+        r'<integer\s+name="fod_solution"\s*>\d+</integer>',
+        '<integer name="fod_solution">1</integer>',
+        text,
+        count=1,
+    )
     return text.encode('utf-8')
 
 
@@ -502,7 +508,7 @@ def add_bpf_override(raw_bytes):
 
 
 def patch_vendor_sepolicy_cil(raw_bytes):
-    """Grant missing firmware_file dir/lnk (and gatekeeper file), Android 17 legacy ION, and cnss-daemon net_bind_service rules."""
+    """Grant missing firmware_file dir/lnk (and gatekeeper file), Android 17 legacy ION, cnss-daemon net_bind_service, and r8q FOD bridge rules."""
     text = raw_bytes.decode('utf-8')
     if '(type firmware_file)' not in text:
         raise ValueError('Expected firmware_file type declaration in vendor_sepolicy.cil')
@@ -533,6 +539,17 @@ def patch_vendor_sepolicy_cil(raw_bytes):
         cnss_cap_rule = '(allow vendor_wcnss_service self (capability (net_bind_service)))'
         if cnss_cap_rule not in existing:
             additions.append(cnss_cap_rule)
+    if '(type hal_fingerprint_default)' in text:
+        for rule in (
+            '(allow hal_fingerprint_default input_device_30_0 (dir (read open search getattr)))',
+            '(allow hal_fingerprint_default input_device_30_0 (chr_file (ioctl read open getattr)))',
+        ):
+            if rule not in existing:
+                additions.append(rule)
+        if '(type sysfs_lcd_writable)' in text:
+            lcd_rule = '(allow hal_fingerprint_default sysfs_lcd_writable (file (read write open getattr)))'
+            if lcd_rule not in existing:
+                additions.append(lcd_rule)
     if not additions:
         return raw_bytes
     if not text.endswith('\n'):

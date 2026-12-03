@@ -46,6 +46,7 @@ jobs:
             "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.2.12479018'
           fi
           "$SDK_ROOT/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" -D_FILE_OFFSET_BITS=64 -static -Os -s -Wall -Wextra -Werror tools/single_zip_helper.c -o build/r8q-zipread
+          "$SDK_ROOT/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" -shared -fPIC -Os -s -Wall -Wextra -Werror tools/fod_bridge/fod_bridge.c -ldl -llog -o build/libfod_bridge.so
           SDK_ROOT="$SDK_ROOT" /usr/bin/python3 - <<'PY'
           import os
           from pathlib import Path
