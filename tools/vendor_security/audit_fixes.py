@@ -358,6 +358,9 @@ def strip_brightness_sync(raw_bytes):
             'on post-fs-data\n'
             '    mkdir /data/vendor/log 0771 system system\n'
             '    mkdir /data/vendor/log/wifi 0770 wifi system\n'
+            '    setprop persist.vendor.sys.fp.vendor goodix\n'
+            '    setprop persist.vendor.sys.fp.fod.location.X_Y 440,2044\n'
+            '    setprop persist.vendor.sys.fp.fod.size.width_height 200,200\n'
             '\n# Start GTO SecureElement HAL when init.nfc.samsung.rc sets s3fwrn5 SKU\n'
             'on property:ro.boot.product.hardware.sku=s3fwrn5\n'
             '    start vendor.secure_element_hal_service-gto\n'
@@ -370,6 +373,9 @@ def strip_brightness_sync(raw_bytes):
             'on boot\n'
             '    setprop persist.sys.usb.config mtp,adb\n'
             '    setprop sys.usb.config mtp,adb\n'
+            '    setprop persist.vendor.sys.fp.vendor goodix\n'
+            '    setprop persist.vendor.sys.fp.fod.location.X_Y 440,2044\n'
+            '    setprop persist.vendor.sys.fp.fod.size.width_height 200,200\n'
             '\n'
             'on property:sys.boot_completed=1\n'
             '    setprop persist.sys.usb.config mtp,adb\n'
@@ -402,6 +408,8 @@ def patch_vendor_build_prop(raw_bytes):
         ('ro.vendor.fingerprint.sensor_location', '540|2144|100'),
         ('ro.vendor.fingerprint.request_touch_event', 'true'),
         ('ro.hardware.fp.fod', 'true'),
+        ('ro.hardware.fp.fod.location', 'low'),
+        ('persist.vendor.sys.fp.vendor', 'goodix'),
         ('persist.vendor.sys.fp.fod.location.X_Y', '440,2044'),
         ('persist.vendor.sys.fp.fod.size.width_height', '200,200'),
     ):
