@@ -348,6 +348,8 @@ class Tests(unittest.TestCase):
             )
         self.assertTrue(audit_fixes.RECENTS_OVERLAY_SRC.is_file())
         self.assertEqual(audit_fixes.sha(audit_fixes.RECENTS_OVERLAY_SRC.read_bytes()), audit_fixes.RECENTS_OVERLAY_SHA256)
+        self.assertTrue(audit_fixes.FOD_OVERLAY_SRC.is_file())
+        self.assertEqual(audit_fixes.sha(audit_fixes.FOD_OVERLAY_SRC.read_bytes()), audit_fixes.FOD_OVERLAY_SHA256)
 
     def test_patch_device_features_and_120hz_tuning(self):
         import xml.etree.ElementTree as ET

@@ -713,6 +713,10 @@ RECENTS_OVERLAY_DST = '/overlay/R8qHyperOSRecentsOverlay.apk'
 RECENTS_OVERLAY_METADATA_FROM = '/overlay/framework-res__auto_generated_rro_vendor.apk'
 RECENTS_OVERLAY_SHA256 = 'd70f1441bf7bfdb0cf45a63fb75215ad366f1f931c7a78d7053a7aa9c2eaeaa0'
 
+FOD_OVERLAY_SRC = ROOT / 'patches/0009-hyperos-fod-overlay/R8qFodOverlay.apk'
+FOD_OVERLAY_DST = '/overlay/R8qFodOverlay.apk'
+FOD_OVERLAY_SHA256 = '797faf8ee24ff8bc25c066ab532b1f182108c4bcfed411c21ad8eafb3ae8fb8f'
+
 
 def _stage_add(plans, plan, part, path, new_bytes, metadata_from):
     target = plans / 'candidate' / part / path.lstrip('/')
@@ -782,6 +786,13 @@ def stage(plans, reader):
         raise ValueError('Pinned HyperOS Recents overlay APK SHA-256 differs')
     _stage_add(plans, v_plan, 'vendor', RECENTS_OVERLAY_DST, overlay_bytes, RECENTS_OVERLAY_METADATA_FROM)
     summary['vendor'].append(dict(op='add', path=RECENTS_OVERLAY_DST, sha256=RECENTS_OVERLAY_SHA256))
+
+    # Add HyperOS FOD RRO overlay so MiuiSystemUI renders a solid #FFFFFF circle for r8q optical Goodix GW9558
+    fod_overlay_bytes = FOD_OVERLAY_SRC.read_bytes()
+    if sha(fod_overlay_bytes) != FOD_OVERLAY_SHA256:
+        raise ValueError('Pinned HyperOS FOD overlay APK SHA-256 differs')
+    _stage_add(plans, v_plan, 'vendor', FOD_OVERLAY_DST, fod_overlay_bytes, RECENTS_OVERLAY_METADATA_FROM)
+    summary['vendor'].append(dict(op='add', path=FOD_OVERLAY_DST, sha256=FOD_OVERLAY_SHA256))
 
     # Strip brightness_sync from the already-staged init.qcom.rc replacement
     qcom_rc_rows = [r for r in v_plan['operations'] if r['path'] == '/etc/init/hw/init.qcom.rc']
