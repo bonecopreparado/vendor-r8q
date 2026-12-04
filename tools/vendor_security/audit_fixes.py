@@ -376,6 +376,12 @@ def strip_brightness_sync(raw_bytes):
             '    setprop persist.vendor.sys.fp.vendor goodix\n'
             '    setprop persist.vendor.sys.fp.fod.location.X_Y 440,2044\n'
             '    setprop persist.vendor.sys.fp.fod.size.width_height 200,200\n'
+            '    chown system system /sys/class/lcd/panel/mask_brightness\n'
+            '    chmod 0660 /sys/class/lcd/panel/mask_brightness\n'
+            '    restorecon /sys/class/lcd/panel/mask_brightness\n'
+            '    chown system system /sys/class/lcd/panel/mask_enable\n'
+            '    chmod 0660 /sys/class/lcd/panel/mask_enable\n'
+            '    restorecon /sys/class/lcd/panel/mask_enable\n'
             '\n'
             'on property:sys.boot_completed=1\n'
             '    setprop persist.sys.usb.config mtp,adb\n'
@@ -570,9 +576,9 @@ def patch_vendor_file_contexts(raw_bytes):
     fp_bin_fc = r'/vendor/bin/hw/android\.hardware\.biometrics\.fingerprint-service\.samsung'
     if not re.search(rf'^{re.escape(fp_bin_fc)}\s+', text, flags=re.M):
         additions.append(fp_bin_fc + '\tu:object_r:hal_fingerprint_default_exec:s0')
-    mask_fc = '/sys/devices/virtual/lcd/panel/mask_enable'
-    if not re.search(rf'^{re.escape(mask_fc)}\s+', text, flags=re.M):
-        additions.append(mask_fc + '\tu:object_r:sysfs_lcd_writable:s0')
+    for mask_fc in ('/sys/devices/virtual/lcd/panel/mask_brightness', '/sys/devices/virtual/lcd/panel/mask_enable'):
+        if not re.search(rf'^{re.escape(mask_fc)}\s+', text, flags=re.M):
+            additions.append(mask_fc + '\tu:object_r:sysfs_lcd_writable:s0')
     if not additions:
         return raw_bytes
     if not text.endswith('\n'):

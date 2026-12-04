@@ -1,14 +1,8 @@
 /*
  * R8Q Optical UDFPS / HyperOS FOD Touch & HBM Bridge (staged as /vendor/lib64/libfbas.so)
  *
- * Loaded directly as a DT_NEEDED dependency of android.hardware.biometrics.fingerprint-service.samsung
- * (forwarding to real LineageOS libbase.so staged at /vendor/lib64/libfb00.so), immune to AT_SECURE=1.
- *
- * Fixes two gaps between HyperOS 4 FOD (MiuiGxzwManager) and Samsung r8q optical Goodix GW9558:
- *  1. HyperOS does not invoke AOSP AIDL ISession::onPointerDown(), so libbauthserver.so never
- *     receives SEM_REQUEST_TOUCH_EVENT (2=down, 1=up).
- *  2. HyperOS SurfaceFlinger lacks libudfps_extension.samsung; toggling Samsung's kernel sysfs
- *     /sys/class/lcd/panel/mask_enable (1/0) activates BACKLIGHT_FINGERMASK_ON (HBM) in sde_connector.
+ * Loaded directly as DT_NEEDED by android.hardware.biometrics.fingerprint-service.samsung
+ * (forwarding to real LineageOS libbase.so staged at /vendor/lib64/libfb00.so).
  */
 #define _GNU_SOURCE
 #include <android/log.h>
@@ -27,6 +21,7 @@
 
 #define LOG_TAG "R8Q_FOD_BRIDGE"
 #define SEM_REQUEST_TOUCH_EVENT 22
+#define MASK_BRIGHTNESS_PATH "/sys/class/lcd/panel/mask_brightness"
 #define MASK_ENABLE_PATH "/sys/class/lcd/panel/mask_enable"
 
 /* Samsung Galaxy S20 FE (r8q) optical Goodix GW9558 sensor center (540, 2144), r=100 (+margin) */
@@ -35,7 +30,6 @@
 #define FOD_Y_MIN 2024
 #define FOD_Y_MAX 2264
 
-/* Exact Android API 30+ liblog struct __android_log_message layout */
 struct r8q_log_message {
     size_t struct_size;
     int32_t buffer_id;
@@ -47,8 +41,12 @@ struct r8q_log_message {
 };
 
 typedef int (*request_fn)(uint32_t, char*, uint32_t, char*, uint32_t, uint32_t);
+typedef int (*log_write_fn)(int, const char*, const char*);
+typedef int (*log_buf_write_fn)(int, int, const char*, const char*);
 typedef void (*write_logger_data_fn)(const struct r8q_log_message*);
 
+static log_write_fn g_real_log_write = NULL;
+static log_buf_write_fn g_real_log_buf_write = NULL;
 static write_logger_data_fn g_real_write_logger_data = NULL;
 static request_fn g_real_request = NULL;
 
@@ -56,45 +54,69 @@ static atomic_int g_fp_active = 0;
 static atomic_int g_finger_down = 0;
 
 static void bridge_log(int prio, const char* msg) {
-    __android_log_write(prio, LOG_TAG, msg);
+    if (!g_real_log_write) {
+        g_real_log_write = (log_write_fn)dlsym(RTLD_NEXT, "__android_log_write");
+    }
+    if (g_real_log_write) {
+        g_real_log_write(prio, LOG_TAG, msg);
+    }
 }
 
-static void set_mask_enable(int enable) {
-    int fd = open(MASK_ENABLE_PATH, O_WRONLY | O_CLOEXEC);
+static void write_sysfs(const char* path, const char* val) {
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) {
-        char buf[96];
-        snprintf(buf, sizeof(buf), "mask_enable(%d) open failed errno=%d", enable, errno);
+        char buf[160];
+        snprintf(buf, sizeof(buf), "sysfs open %s failed errno=%d", path, errno);
         bridge_log(ANDROID_LOG_WARN, buf);
         return;
     }
-    const char* val = enable ? "1" : "0";
-    ssize_t wr = write(fd, val, 1);
-    if (wr != 1) {
-        char buf[96];
-        snprintf(buf, sizeof(buf), "mask_enable(%d) write failed wr=%zd errno=%d", enable, wr, errno);
+    ssize_t wr = write(fd, val, strlen(val));
+    if (wr < 0) {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "sysfs write %s=%s failed errno=%d", path, val, errno);
         bridge_log(ANDROID_LOG_WARN, buf);
     }
     close(fd);
 }
 
+static request_fn get_bauth_request(void) {
+    if (g_real_request) {
+        return g_real_request;
+    }
+    void* h = dlopen("libbauthserver.so", RTLD_NOLOAD | RTLD_LAZY);
+    if (!h) {
+        h = dlopen("libbauthserver.so", RTLD_LAZY);
+    }
+    if (h) {
+        g_real_request = (request_fn)dlsym(h, "ss_fingerprint_request");
+        if (g_real_request) {
+            bridge_log(ANDROID_LOG_INFO, "Resolved ss_fingerprint_request from libbauthserver.so");
+        }
+    }
+    return g_real_request;
+}
+
 static void send_finger_up(void) {
     if (atomic_exchange(&g_finger_down, 0) == 1) {
-        if (g_real_request) {
-            int rc = g_real_request(SEM_REQUEST_TOUCH_EVENT, NULL, 0, NULL, 0, 1);
+        request_fn req = get_bauth_request();
+        if (req) {
+            int rc = req(SEM_REQUEST_TOUCH_EVENT, NULL, 0, NULL, 0, 1);
             char buf[96];
             snprintf(buf, sizeof(buf), "finger UP -> SEM_REQUEST_TOUCH_EVENT(1) rc=%d", rc);
             bridge_log(ANDROID_LOG_INFO, buf);
         }
-        set_mask_enable(0);
+        write_sysfs(MASK_ENABLE_PATH, "0");
     }
 }
 
 static void send_finger_down(void) {
     if (atomic_exchange(&g_finger_down, 1) == 0) {
-        set_mask_enable(1);
+        write_sysfs(MASK_BRIGHTNESS_PATH, "319");
+        write_sysfs(MASK_ENABLE_PATH, "1");
         usleep(45000); /* allow next DSI kickoff to enter BACKLIGHT_FINGERMASK_ON HBM */
-        if (g_real_request) {
-            int rc = g_real_request(SEM_REQUEST_TOUCH_EVENT, NULL, 0, NULL, 0, 2);
+        request_fn req = get_bauth_request();
+        if (req) {
+            int rc = req(SEM_REQUEST_TOUCH_EVENT, NULL, 0, NULL, 0, 2);
             char buf[96];
             snprintf(buf, sizeof(buf), "finger DOWN -> SEM_REQUEST_TOUCH_EVENT(2) rc=%d", rc);
             bridge_log(ANDROID_LOG_INFO, buf);
@@ -131,7 +153,26 @@ static void observe_log_line(const char* tag, const char* text) {
     }
 }
 
-/* Intercept libbase LogdLogger (Android API 30+) used by Session.cpp LOG(INFO) */
+int __android_log_write(int prio, const char* tag, const char* text) {
+    if (!g_real_log_write) {
+        g_real_log_write = (log_write_fn)dlsym(RTLD_NEXT, "__android_log_write");
+    }
+    if (!tag || strcmp(tag, LOG_TAG) != 0) {
+        observe_log_line(tag, text);
+    }
+    return g_real_log_write ? g_real_log_write(prio, tag, text) : 0;
+}
+
+int __android_log_buf_write(int bufID, int prio, const char* tag, const char* text) {
+    if (!g_real_log_buf_write) {
+        g_real_log_buf_write = (log_buf_write_fn)dlsym(RTLD_NEXT, "__android_log_buf_write");
+    }
+    if (!tag || strcmp(tag, LOG_TAG) != 0) {
+        observe_log_line(tag, text);
+    }
+    return g_real_log_buf_write ? g_real_log_buf_write(bufID, prio, tag, text) : 0;
+}
+
 void __android_log_write_logger_data(const struct r8q_log_message* log_message) {
     if (!g_real_write_logger_data) {
         g_real_write_logger_data = (write_logger_data_fn)dlsym(RTLD_NEXT, "__android_log_write_logger_data");
@@ -148,7 +189,6 @@ void __android_log_write_logger_data(const struct r8q_log_message* log_message) 
     }
 }
 
-/* Intercept __android_log_print used by Samsung libbauthserver.so */
 int __android_log_print(int prio, const char* tag, const char* fmt, ...) {
     char buf[512];
     if (fmt) {
@@ -165,13 +205,17 @@ int __android_log_print(int prio, const char* tag, const char* fmt, ...) {
     return __android_log_write(prio, tag, buf);
 }
 
-static int open_touchscreen(void) {
+static int open_touchscreen(int* last_errno) {
     char path[64];
     char name[128];
+    *last_errno = 0;
     for (int i = 0; i < 32; i++) {
         snprintf(path, sizeof(path), "/dev/input/event%d", i);
         int fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd < 0) {
+            if (errno != ENOENT) {
+                *last_errno = errno;
+            }
             continue;
         }
         memset(name, 0, sizeof(name));
@@ -188,37 +232,18 @@ static int open_touchscreen(void) {
     return -1;
 }
 
-static void resolve_bauth_request(void) {
-    for (int retry = 0; retry < 60 && !g_real_request; retry++) {
-        void* h = dlopen("libbauthserver.so", RTLD_NOLOAD | RTLD_LAZY);
-        if (h) {
-            g_real_request = (request_fn)dlsym(h, "ss_fingerprint_request");
-            if (g_real_request) {
-                bridge_log(ANDROID_LOG_INFO, "Resolved ss_fingerprint_request from libbauthserver.so");
-                return;
-            }
-        }
-        usleep(250000);
-    }
-    bridge_log(ANDROID_LOG_ERROR, "Timed out resolving ss_fingerprint_request");
-}
-
 static void* touch_monitor_thread(void* arg) {
     (void)arg;
-    resolve_bauth_request();
-
     int fd = -1;
-    for (int retry = 0; retry < 30 && fd < 0; retry++) {
-        fd = open_touchscreen();
+    int last_err = 0;
+    while (fd < 0) {
+        fd = open_touchscreen(&last_err);
         if (fd < 0) {
-            sleep(1);
+            char buf[96];
+            snprintf(buf, sizeof(buf), "Waiting for sec_touchscreen (last_errno=%d)", last_err);
+            bridge_log(ANDROID_LOG_WARN, buf);
+            sleep(5);
         }
-    }
-    if (fd < 0) {
-        char buf[96];
-        snprintf(buf, sizeof(buf), "Failed to open sec_touchscreen (errno=%d)", errno);
-        bridge_log(ANDROID_LOG_ERROR, buf);
-        return NULL;
     }
 
     int cur_x = -1;
@@ -254,7 +279,7 @@ static void* touch_monitor_thread(void* arg) {
             if (in_zone && !last_in_zone) {
                 char buf[128];
                 snprintf(buf, sizeof(buf), "FOD zone touch (%d,%d) active=%d req=%d",
-                         cur_x, cur_y, active, g_real_request != NULL ? 1 : 0);
+                         cur_x, cur_y, active, get_bauth_request() != NULL ? 1 : 0);
                 bridge_log(ANDROID_LOG_INFO, buf);
             }
             last_in_zone = in_zone;
@@ -274,7 +299,7 @@ static void fod_bridge_init(void) {
     pthread_t tid;
     if (pthread_create(&tid, NULL, touch_monitor_thread, NULL) == 0) {
         pthread_detach(tid);
-        bridge_log(ANDROID_LOG_INFO, "r8q FOD touch+HBM bridge initialized (v2)");
+        bridge_log(ANDROID_LOG_INFO, "r8q FOD touch+HBM bridge initialized (v3)");
     } else {
         bridge_log(ANDROID_LOG_ERROR, "Failed to start FOD touch monitor thread");
     }
