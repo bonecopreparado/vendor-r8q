@@ -570,6 +570,9 @@ def patch_vendor_file_contexts(raw_bytes):
     fp_bin_fc = r'/vendor/bin/hw/android\.hardware\.biometrics\.fingerprint-service\.samsung'
     if not re.search(rf'^{re.escape(fp_bin_fc)}\s+', text, flags=re.M):
         additions.append(fp_bin_fc + '\tu:object_r:hal_fingerprint_default_exec:s0')
+    mask_fc = '/sys/devices/virtual/lcd/panel/mask_enable'
+    if not re.search(rf'^{re.escape(mask_fc)}\s+', text, flags=re.M):
+        additions.append(mask_fc + '\tu:object_r:sysfs_lcd_writable:s0')
     if not additions:
         return raw_bytes
     if not text.endswith('\n'):
