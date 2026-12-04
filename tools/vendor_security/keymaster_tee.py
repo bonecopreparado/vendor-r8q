@@ -562,9 +562,20 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
             bridge_bytes = fod_bridge_src.read_bytes()
             if bridge_bytes[:6] != b'\x7fELF\x02\x01' or bridge_bytes[18:20] != b'\xb7\x00':
                 raise ValueError('Unexpected ELF64 header for libfod_bridge.so')
-            local['/lib64/libfod_bridge.so'] = bridge_bytes
-            metadata_sources['/lib64/libfod_bridge.so'] = '/lib64/libbauthserver.so'
-            recorded_files.append(('/lib64/libfod_bridge.so', None, sha(bridge_bytes)))
+            # Move LineageOS real libbase.so from /lib64/libfbas.so -> /lib64/libfb00.so (updating SONAME)
+            # and place libfod_bridge.so (which has SONAME=libfbas.so, DT_NEEDED=libfb00.so) at /lib64/libfbas.so
+            # so android.hardware.biometrics.fingerprint-service.samsung loads it directly via DT_NEEDED
+            # (immune to AT_SECURE=1 LD_PRELOAD stripping across SELinux domain transitions).
+            real_libbase = patch_elf_dt_strtab(local.pop('/lib64/libfbas.so'), {'libfbas.so': 'libfb00.so'})
+            local['/lib64/libfb00.so'] = real_libbase
+            metadata_sources['/lib64/libfb00.so'] = '/lib64/libbauthserver.so'
+            local['/lib64/libfbas.so'] = bridge_bytes
+            metadata_sources['/lib64/libfbas.so'] = '/lib64/libbauthserver.so'
+            recorded_files = [
+                ('/lib64/libfb00.so', None, sha(real_libbase)) if p == '/lib64/libfbas.so' else (p, o, s)
+                for p, o, s in recorded_files
+            ]
+            recorded_files.append(('/lib64/libfbas.so', None, sha(bridge_bytes)))
             fod_bridge_staged = True
 
         for cfg_path, meta_src in FP_AIDL_CONFIG_FILES:
@@ -576,13 +587,6 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
             )
             if not cfg_bytes:
                 raise ValueError('Missing LineageOS fingerprint config: ' + cfg_path)
-            if fod_bridge_staged and cfg_path.endswith('android.hardware.biometrics.fingerprint-service.samsung.rc'):
-                rc_text = cfg_bytes.decode('utf-8')
-                if 'LD_PRELOAD' not in rc_text:
-                    if not rc_text.endswith('\n'):
-                        rc_text += '\n'
-                    rc_text += '    setenv LD_PRELOAD /vendor/lib64/libfod_bridge.so\n'
-                    cfg_bytes = rc_text.encode('utf-8')
             local[cfg_path] = cfg_bytes
             metadata_sources[cfg_path] = meta_src
             recorded_files.append((cfg_path, None, sha(cfg_bytes)))
