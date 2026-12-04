@@ -151,10 +151,14 @@ void __android_log_write_logger_data(const struct r8q_log_message* log_message) 
 /* Intercept __android_log_print used by Samsung libbauthserver.so */
 int __android_log_print(int prio, const char* tag, const char* fmt, ...) {
     char buf[512];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt ? fmt : "", ap);
-    va_end(ap);
+    if (fmt) {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(buf, sizeof(buf), fmt, ap);
+        va_end(ap);
+    } else {
+        buf[0] = '\0';
+    }
     if (!tag || strcmp(tag, LOG_TAG) != 0) {
         observe_log_line(tag, buf);
     }
