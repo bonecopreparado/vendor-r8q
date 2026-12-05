@@ -382,6 +382,9 @@ def strip_brightness_sync(raw_bytes):
             '    chown system system /sys/class/lcd/panel/mask_enable\n'
             '    chmod 0660 /sys/class/lcd/panel/mask_enable\n'
             '    restorecon /sys/class/lcd/panel/mask_enable\n'
+            '    chown system system /sys/class/lcd/panel/actual_mask_brightness\n'
+            '    chmod 0440 /sys/class/lcd/panel/actual_mask_brightness\n'
+            '    restorecon /sys/class/lcd/panel/actual_mask_brightness\n'
             '\n'
             'on property:sys.boot_completed=1\n'
             '    setprop persist.sys.usb.config mtp,adb\n'
@@ -415,6 +418,7 @@ def patch_vendor_build_prop(raw_bytes):
         ('ro.vendor.fingerprint.request_touch_event', 'true'),
         ('ro.hardware.fp.fod', 'true'),
         ('ro.hardware.fp.fod.location', 'low'),
+        ('ro.vendor.localhbm.enable', 'true'),
         ('persist.vendor.sys.fp.vendor', 'goodix'),
         ('persist.vendor.sys.fp.fod.location.X_Y', '440,2044'),
         ('persist.vendor.sys.fp.fod.size.width_height', '200,200'),
@@ -576,7 +580,11 @@ def patch_vendor_file_contexts(raw_bytes):
     fp_bin_fc = r'/vendor/bin/hw/android\.hardware\.biometrics\.fingerprint-service\.samsung'
     if not re.search(rf'^{re.escape(fp_bin_fc)}\s+', text, flags=re.M):
         additions.append(fp_bin_fc + '\tu:object_r:hal_fingerprint_default_exec:s0')
-    for mask_fc in ('/sys/devices/virtual/lcd/panel/mask_brightness', '/sys/devices/virtual/lcd/panel/mask_enable'):
+    for mask_fc in (
+        '/sys/devices/virtual/lcd/panel/mask_brightness',
+        '/sys/devices/virtual/lcd/panel/mask_enable',
+        '/sys/devices/virtual/lcd/panel/actual_mask_brightness',
+    ):
         if not re.search(rf'^{re.escape(mask_fc)}\s+', text, flags=re.M):
             additions.append(mask_fc + '\tu:object_r:sysfs_lcd_writable:s0')
     if not additions:
@@ -591,12 +599,12 @@ def patch_vendor_property_contexts(raw_bytes):
     """Expose HyperOS fingerprint/FOD properties as vendor_public_vendor_default_prop.
 
     Samsung's stock vendor_property_contexts maps persist.vendor.sys.* to
-    vendor_system_prop and ro.hardware.fp.* to vendor_default_prop, blocking
-    system_server/Settings/SystemUI from reading persist.vendor.sys.fp.vendor
-    and ro.hardware.fp.fod (causing isFpHardwareDetected/getIsFod to return false).
+    vendor_system_prop and ro.hardware.fp.* / ro.vendor.localhbm.* to
+    vendor_default_prop, blocking system_server/Settings/SystemUI from reading
+    persist.vendor.sys.fp.vendor, ro.hardware.fp.fod, and ro.vendor.localhbm.enable.
     """
     text = raw_bytes.decode('utf-8')
-    for prefix in ('persist.vendor.sys.fp.', 'ro.hardware.fp.'):
+    for prefix in ('persist.vendor.sys.fp.', 'ro.hardware.fp.', 'ro.vendor.localhbm.'):
         if not re.search(rf'^{re.escape(prefix)}\s+', text, flags=re.M):
             if text and not text.endswith('\n'):
                 text += '\n'
