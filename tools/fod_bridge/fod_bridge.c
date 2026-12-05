@@ -29,6 +29,7 @@
 #define SEM_REQUEST_TOUCH_EVENT 22
 #define MASK_BRIGHTNESS_PATH "/sys/class/lcd/panel/mask_brightness"
 #define MASK_ENABLE_PATH "/sys/class/lcd/panel/mask_enable"
+#define ACTUAL_MASK_BRIGHTNESS_PATH "/sys/class/lcd/panel/actual_mask_brightness"
 
 /* Samsung Galaxy S20 FE (r8q) optical Goodix GW9558 sensor center (540, 2144), r=100 */
 #define FOD_X_MIN 440
@@ -54,6 +55,25 @@ static void write_sysfs(const char* path, const char* val) {
     close(fd);
 }
 
+static int read_sysfs_int(const char* path) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return -errno;
+    }
+    char buf[32];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) {
+        return -1;
+    }
+    buf[n] = '\0';
+    int val = 0;
+    if (sscanf(buf, "%d", &val) != 1) {
+        return -1;
+    }
+    return val;
+}
+
 static request_fn get_bauth_request(void) {
     if (g_real_request) {
         return g_real_request;
@@ -76,6 +96,7 @@ static void send_finger_up(void) {
             LOGI("finger UP -> SEM_REQUEST_TOUCH_EVENT(1) rc=%d", rc);
         }
         write_sysfs(MASK_ENABLE_PATH, "0");
+        write_sysfs(MASK_BRIGHTNESS_PATH, "0");
     }
 }
 
@@ -83,13 +104,22 @@ static void send_finger_down(int x, int y) {
     if (atomic_exchange(&g_finger_down, 1) == 0) {
         write_sysfs(MASK_BRIGHTNESS_PATH, "319");
         write_sysfs(MASK_ENABLE_PATH, "1");
-        usleep(45000); /* allow next DSI kickoff to enter BACKLIGHT_FINGERMASK_ON HBM */
+        int actual = -1;
+        for (int i = 0; i < 10; i++) {
+            usleep(10000);
+            actual = read_sysfs_int(ACTUAL_MASK_BRIGHTNESS_PATH);
+            if (actual > 0) {
+                break;
+            }
+        }
         request_fn req = get_bauth_request();
         if (req) {
             int rc = req(SEM_REQUEST_TOUCH_EVENT, NULL, 0, NULL, 0, 2);
-            LOGI("finger DOWN (%d,%d) -> SEM_REQUEST_TOUCH_EVENT(2) rc=%d", x, y, rc);
+            LOGI("finger DOWN (%d,%d) actual_mask=%d -> SEM_REQUEST_TOUCH_EVENT(2) rc=%d",
+                 x, y, actual, rc);
         } else {
-            LOGW("finger DOWN (%d,%d) but ss_fingerprint_request is NULL", x, y);
+            LOGW("finger DOWN (%d,%d) actual_mask=%d but ss_fingerprint_request is NULL",
+                 x, y, actual);
         }
     }
 }
@@ -175,7 +205,7 @@ static void fod_bridge_init(void) {
     pthread_t tid;
     if (pthread_create(&tid, NULL, touch_monitor_thread, NULL) == 0) {
         pthread_detach(tid);
-        LOGI("r8q FOD touch+HBM bridge initialized (v4)");
+        LOGI("r8q FOD touch+HBM bridge initialized (v5)");
     } else {
         LOGE("Failed to start FOD touch monitor thread");
     }

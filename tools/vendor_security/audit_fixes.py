@@ -715,7 +715,7 @@ RECENTS_OVERLAY_SHA256 = 'd70f1441bf7bfdb0cf45a63fb75215ad366f1f931c7a78d7053a7a
 
 FOD_OVERLAY_SRC = ROOT / 'patches/0009-hyperos-fod-overlay/R8qFodOverlay.apk'
 FOD_OVERLAY_DST = '/overlay/R8qFodOverlay.apk'
-FOD_OVERLAY_SHA256 = '797faf8ee24ff8bc25c066ab532b1f182108c4bcfed411c21ad8eafb3ae8fb8f'
+FOD_OVERLAY_SHA256 = '53296ecd616de0f731b897371447a209070b41a01392bae6224aafec3033fc14'
 
 
 def _stage_add(plans, plan, part, path, new_bytes, metadata_from):
