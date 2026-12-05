@@ -30,6 +30,8 @@
 #define MASK_BRIGHTNESS_PATH "/sys/class/lcd/panel/mask_brightness"
 #define MASK_ENABLE_PATH "/sys/class/lcd/panel/mask_enable"
 #define ACTUAL_MASK_BRIGHTNESS_PATH "/sys/class/lcd/panel/actual_mask_brightness"
+#define BACKLIGHT_PATH "/sys/class/backlight/panel0-backlight/brightness"
+#define MAX_BACKLIGHT_PATH "/sys/class/backlight/panel0-backlight/max_brightness"
 
 /* Samsung Galaxy S20 FE (r8q) optical Goodix GW9558 sensor center (540, 2144), r=100 */
 #define FOD_X_MIN 440
@@ -41,6 +43,7 @@ typedef int (*request_fn)(uint32_t, char*, uint32_t, char*, uint32_t, uint32_t);
 
 static request_fn g_real_request = NULL;
 static atomic_int g_finger_down = 0;
+static int g_saved_bl = -1;
 
 static void write_sysfs(const char* path, const char* val) {
     int fd = open(path, O_WRONLY | O_CLOEXEC);
@@ -53,6 +56,12 @@ static void write_sysfs(const char* path, const char* val) {
         LOGW("sysfs write %s=%s failed errno=%d", path, val, errno);
     }
     close(fd);
+}
+
+static void write_sysfs_int(const char* path, int val) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%d", val);
+    write_sysfs(path, buf);
 }
 
 static int read_sysfs_int(const char* path) {
@@ -97,29 +106,33 @@ static void send_finger_up(void) {
         }
         write_sysfs(MASK_ENABLE_PATH, "0");
         write_sysfs(MASK_BRIGHTNESS_PATH, "0");
+        if (g_saved_bl > 0) {
+            write_sysfs_int(BACKLIGHT_PATH, g_saved_bl);
+            g_saved_bl = -1;
+        }
     }
 }
 
 static void send_finger_down(int x, int y) {
     if (atomic_exchange(&g_finger_down, 1) == 0) {
+        int cur_bl = read_sysfs_int(BACKLIGHT_PATH);
+        int max_bl = read_sysfs_int(MAX_BACKLIGHT_PATH);
+        if (cur_bl > 0) {
+            g_saved_bl = cur_bl;
+        }
+        int target_bl = (max_bl > 0) ? max_bl : 319;
+        write_sysfs_int(BACKLIGHT_PATH, target_bl);
         write_sysfs(MASK_BRIGHTNESS_PATH, "319");
         write_sysfs(MASK_ENABLE_PATH, "1");
-        int actual = -1;
-        for (int i = 0; i < 10; i++) {
-            usleep(10000);
-            actual = read_sysfs_int(ACTUAL_MASK_BRIGHTNESS_PATH);
-            if (actual > 0) {
-                break;
-            }
-        }
+        usleep(35000); /* allow panel DCS backlight update to reach peak HBM */
         request_fn req = get_bauth_request();
         if (req) {
             int rc = req(SEM_REQUEST_TOUCH_EVENT, NULL, 0, NULL, 0, 2);
-            LOGI("finger DOWN (%d,%d) actual_mask=%d -> SEM_REQUEST_TOUCH_EVENT(2) rc=%d",
-                 x, y, actual, rc);
+            LOGI("finger DOWN (%d,%d) bl=%d->%d (max=%d) -> SEM_REQUEST_TOUCH_EVENT(2) rc=%d",
+                 x, y, cur_bl, target_bl, max_bl, rc);
         } else {
-            LOGW("finger DOWN (%d,%d) actual_mask=%d but ss_fingerprint_request is NULL",
-                 x, y, actual);
+            LOGW("finger DOWN (%d,%d) bl=%d->%d but ss_fingerprint_request is NULL",
+                 x, y, cur_bl, target_bl);
         }
     }
 }
@@ -205,7 +218,7 @@ static void fod_bridge_init(void) {
     pthread_t tid;
     if (pthread_create(&tid, NULL, touch_monitor_thread, NULL) == 0) {
         pthread_detach(tid);
-        LOGI("r8q FOD touch+HBM bridge initialized (v5)");
+        LOGI("r8q FOD touch+HBM bridge initialized (v6)");
     } else {
         LOGE("Failed to start FOD touch monitor thread");
     }

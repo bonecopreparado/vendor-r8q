@@ -385,6 +385,12 @@ def strip_brightness_sync(raw_bytes):
             '    chown system system /sys/class/lcd/panel/actual_mask_brightness\n'
             '    chmod 0440 /sys/class/lcd/panel/actual_mask_brightness\n'
             '    restorecon /sys/class/lcd/panel/actual_mask_brightness\n'
+            '    chown system system /sys/class/backlight/panel0-backlight/brightness\n'
+            '    chmod 0660 /sys/class/backlight/panel0-backlight/brightness\n'
+            '    restorecon /sys/class/backlight/panel0-backlight/brightness\n'
+            '    chown system system /sys/class/backlight/panel0-backlight/max_brightness\n'
+            '    chmod 0444 /sys/class/backlight/panel0-backlight/max_brightness\n'
+            '    restorecon /sys/class/backlight/panel0-backlight/max_brightness\n'
             '\n'
             'on property:sys.boot_completed=1\n'
             '    setprop persist.sys.usb.config mtp,adb\n'
@@ -584,6 +590,8 @@ def patch_vendor_file_contexts(raw_bytes):
         '/sys/devices/virtual/lcd/panel/mask_brightness',
         '/sys/devices/virtual/lcd/panel/mask_enable',
         '/sys/devices/virtual/lcd/panel/actual_mask_brightness',
+        '/sys/devices/.*/backlight/panel0-backlight/brightness',
+        '/sys/devices/.*/backlight/panel0-backlight/max_brightness',
     ):
         if not re.search(rf'^{re.escape(mask_fc)}\s+', text, flags=re.M):
             additions.append(mask_fc + '\tu:object_r:sysfs_lcd_writable:s0')
