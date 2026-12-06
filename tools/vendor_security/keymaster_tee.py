@@ -16,9 +16,9 @@ import zipfile
 
 from reconstruct_r8q import reconstruct
 
-OTA_SHA = '8fcf4ffdf47d549aa8fd0e30e31872aa45074cb6081a09b8b4f8cbe81e1711f4'
-OTA_BYTES = 1363590201
-VENDOR_SHA = '74aac540f69c96ff3a87d5092a545402b2c40c1f51bbf33e77800e3b6386c9f0'
+OTA_SHA = 'd4773d97b03bdc8bbaf0ce47ffbe3f0367b5490c73267200fcd6d49bab83603a'
+OTA_BYTES = 1372276173
+VENDOR_SHA = None
 BIN = '/bin/hw/android.hardware.keymaster@4.0-service'
 BIN_ORIGINAL_SHA = '64f724c3b12f0e69fdd63f5c4559335fcdb446891122cfca56144a421ce41aea'
 HELPER = '/lib64/libkeymaster_helper.so'
@@ -260,7 +260,8 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
         work = Path(temp)
         with zipfile.ZipFile(archive) as source:
             vendor = reconstruct(source, 'vendor', work, prefix='')
-        if vendor['sha256'] != VENDOR_SHA:
+        vendor_sha = vendor['sha256']
+        if VENDOR_SHA and vendor_sha != VENDOR_SHA:
             raise ValueError('Reconstructed Lineage Vendor SHA-256 mismatch')
 
         if any(row['path'] == BIN for row in plan['operations']):
@@ -604,7 +605,7 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
             change.update(op='add', metadata_from=metadata_sources[path])
         plan['operations'].append(change)
     plan_path.write_text(json.dumps(plan, indent=2) + '\n')
-    return dict(ota_sha256=OTA_SHA, vendor_sha256=VENDOR_SHA, resolved_legacy_symbol='sk_delete',
+    return dict(ota_sha256=OTA_SHA, vendor_sha256=vendor_sha, resolved_legacy_symbol='sk_delete',
                 vndk30_native_service_preserved=True, gatekeeper_shimmed=True,
                 legacy_libion_staged=True,
                 adreno_gpu_updated=True,

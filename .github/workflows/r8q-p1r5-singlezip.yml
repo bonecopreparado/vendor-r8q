@@ -84,8 +84,8 @@ jobs:
         run: /usr/bin/python3 ci-r8q/tools/run_checkvintf.py --output ci-vintf
       - name: Fetch the official LineageOS r8q OTA
         run: |
-          curl -fLSs --retry 2 --max-time 600 https://mirrorbits.lineageos.org/full/r8q/20261121/lineage-24.0-20261121-nightly-r8q-signed.zip -o build/lineage-r8q.zip
-          printf '%s  %s\n' 8fcf4ffdf47d549aa8fd0e30e31872aa45074cb6081a09b8b4f8cbe81e1711f4 build/lineage-r8q.zip | sha256sum -c -
+          curl -fLSs --retry 2 --max-time 600 https://mirrorbits.lineageos.org/full/r8q/20261205/lineage-24.0-20261205-nightly-r8q-signed.zip -o build/lineage-r8q.zip
+          printf '%s  %s\n' d4773d97b03bdc8bbaf0ce47ffbe3f0367b5490c73267200fcd6d49bab83603a build/lineage-r8q.zip | sha256sum -c -
       - name: Build P1r5 with verified Samsung TEE, Gatekeeper, ODM cleanup and audit fixes
         run: /usr/bin/python3 tools/rebuild_p1_ci.py --discard-downloads --discard-intermediate-images --host-tools ci-vintf/otatools --omit-optional-mappings --build-label P1r5 --legacy-kernel-symlinks --boot-trace --audit-fixes --keymaster-lineage-ota build/lineage-r8q.zip --kernel-image ci-kernel/Image --kernel-summary ci-kernel/summary.json --diagnostic-probe-dir ci-native-probe
       - name: Build one complete ZIP and verify every stored member and image
