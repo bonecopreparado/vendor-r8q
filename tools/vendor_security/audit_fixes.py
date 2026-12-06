@@ -358,9 +358,10 @@ def strip_brightness_sync(raw_bytes):
             'on post-fs-data\n'
             '    mkdir /data/vendor/log 0771 system system\n'
             '    mkdir /data/vendor/log/wifi 0770 wifi system\n'
+            '    mkdir /data/vendor/biometrics 0770 system system\n'
             '    setprop persist.vendor.sys.fp.vendor goodix\n'
-            '    setprop persist.vendor.sys.fp.fod.location.X_Y 440,2044\n'
-            '    setprop persist.vendor.sys.fp.fod.size.width_height 200,200\n'
+            '    setprop persist.vendor.sys.fp.fod.location.X_Y 420,2024\n'
+            '    setprop persist.vendor.sys.fp.fod.size.width_height 240,240\n'
             '\n# Start GTO SecureElement HAL when init.nfc.samsung.rc sets s3fwrn5 SKU\n'
             'on property:ro.boot.product.hardware.sku=s3fwrn5\n'
             '    start vendor.secure_element_hal_service-gto\n'
@@ -374,8 +375,9 @@ def strip_brightness_sync(raw_bytes):
             '    setprop persist.sys.usb.config mtp,adb\n'
             '    setprop sys.usb.config mtp,adb\n'
             '    setprop persist.vendor.sys.fp.vendor goodix\n'
-            '    setprop persist.vendor.sys.fp.fod.location.X_Y 440,2044\n'
-            '    setprop persist.vendor.sys.fp.fod.size.width_height 200,200\n'
+            '    setprop persist.vendor.sys.fp.fod.location.X_Y 420,2024\n'
+            '    setprop persist.vendor.sys.fp.fod.size.width_height 240,240\n'
+            '    write /sys/class/sec/tsp/cmd "fod_enable,1,1,0"\n'
             '    chown system system /sys/class/lcd/panel/mask_brightness\n'
             '    chmod 0660 /sys/class/lcd/panel/mask_brightness\n'
             '    restorecon /sys/class/lcd/panel/mask_brightness\n'
@@ -385,6 +387,9 @@ def strip_brightness_sync(raw_bytes):
             '    chown system system /sys/class/lcd/panel/actual_mask_brightness\n'
             '    chmod 0440 /sys/class/lcd/panel/actual_mask_brightness\n'
             '    restorecon /sys/class/lcd/panel/actual_mask_brightness\n'
+            '    chown system system /sys/class/lcd/panel/power_reduce\n'
+            '    chmod 0660 /sys/class/lcd/panel/power_reduce\n'
+            '    restorecon /sys/class/lcd/panel/power_reduce\n'
             '    chown system system /sys/class/backlight/panel0-backlight/brightness\n'
             '    chmod 0660 /sys/class/backlight/panel0-backlight/brightness\n'
             '    restorecon /sys/class/backlight/panel0-backlight/brightness\n'
@@ -426,8 +431,8 @@ def patch_vendor_build_prop(raw_bytes):
         ('ro.hardware.fp.fod.location', 'low'),
         ('ro.vendor.localhbm.enable', 'true'),
         ('persist.vendor.sys.fp.vendor', 'goodix'),
-        ('persist.vendor.sys.fp.fod.location.X_Y', '440,2044'),
-        ('persist.vendor.sys.fp.fod.size.width_height', '200,200'),
+        ('persist.vendor.sys.fp.fod.location.X_Y', '420,2024'),
+        ('persist.vendor.sys.fp.fod.size.width_height', '240,240'),
     ):
         if re.search(rf'^{re.escape(key)}=.*$', text, flags=re.M):
             text = re.sub(rf'^{re.escape(key)}=.*$', f'{key}={val}', text, count=1, flags=re.M)
@@ -598,6 +603,7 @@ def patch_vendor_file_contexts(raw_bytes):
         '/sys/devices/virtual/lcd/panel/mask_brightness',
         '/sys/devices/virtual/lcd/panel/mask_enable',
         '/sys/devices/virtual/lcd/panel/actual_mask_brightness',
+        '/sys/devices/virtual/lcd/panel/power_reduce',
         '/sys/devices/.*/backlight/panel0-backlight/brightness',
         '/sys/devices/.*/backlight/panel0-backlight/max_brightness',
     ):
@@ -739,7 +745,7 @@ RECENTS_OVERLAY_SHA256 = 'd70f1441bf7bfdb0cf45a63fb75215ad366f1f931c7a78d7053a7a
 
 FOD_OVERLAY_SRC = ROOT / 'patches/0009-hyperos-fod-overlay/R8qFodOverlay.apk'
 FOD_OVERLAY_DST = '/overlay/R8qFodOverlay.apk'
-FOD_OVERLAY_SHA256 = '53296ecd616de0f731b897371447a209070b41a01392bae6224aafec3033fc14'
+FOD_OVERLAY_SHA256 = '5bf6b71f23bdd8a4a1a542555fab966e09ec83ee6c1690aeab1869a64ec97087'
 
 
 def _stage_add(plans, plan, part, path, new_bytes, metadata_from):
