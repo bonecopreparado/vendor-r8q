@@ -559,13 +559,21 @@ def patch_vendor_sepolicy_cil(raw_bytes):
         for rule in (
             '(allow hal_fingerprint_default input_device_30_0 (dir (read open search getattr)))',
             '(allow hal_fingerprint_default input_device_30_0 (chr_file (ioctl read open getattr)))',
+            '(allow hal_fingerprint_default sysfs_leds_30_0 (dir (read open search getattr)))',
+            '(allow hal_fingerprint_default sysfs_leds_30_0 (lnk_file (read getattr)))',
+            '(allow hal_fingerprint_default sysfs_leds_30_0 (file (read write open getattr)))',
         ):
             if rule not in existing:
                 additions.append(rule)
-        if '(type sysfs_lcd_writable)' in text:
-            lcd_rule = '(allow hal_fingerprint_default sysfs_lcd_writable (file (read write open getattr)))'
-            if lcd_rule not in existing:
-                additions.append(lcd_rule)
+        for sysfs_type in ('sysfs_lcd_writable', 'vendor_sysfs_graphics'):
+            if f'(type {sysfs_type})' in text:
+                for rule in (
+                    f'(allow hal_fingerprint_default {sysfs_type} (dir (read open search getattr)))',
+                    f'(allow hal_fingerprint_default {sysfs_type} (lnk_file (read getattr)))',
+                    f'(allow hal_fingerprint_default {sysfs_type} (file (read write open getattr)))',
+                ):
+                    if rule not in existing:
+                        additions.append(rule)
     if not additions:
         return raw_bytes
     if not text.endswith('\n'):
