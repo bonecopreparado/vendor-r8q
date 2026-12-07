@@ -359,6 +359,9 @@ def strip_brightness_sync(raw_bytes):
             '    mkdir /data/vendor/log 0771 system system\n'
             '    mkdir /data/vendor/log/wifi 0770 wifi system\n'
             '    mkdir /data/vendor/biometrics 0770 system system\n'
+            '    mkdir /data/vendor/biometrics/fp 0770 system system\n'
+            '    mkdir /data/vendor/biometrics/fp/User_0 0770 system system\n'
+            '    mkdir /data/vendor/biometrics/meta 0770 system system\n'
             '    setprop persist.vendor.sys.fp.vendor goodix\n'
             '    setprop persist.vendor.sys.fp.fod.location.X_Y 420,2024\n'
             '    setprop persist.vendor.sys.fp.fod.size.width_height 240,240\n'
@@ -745,7 +748,7 @@ RECENTS_OVERLAY_SHA256 = 'd70f1441bf7bfdb0cf45a63fb75215ad366f1f931c7a78d7053a7a
 
 FOD_OVERLAY_SRC = ROOT / 'patches/0009-hyperos-fod-overlay/R8qFodOverlay.apk'
 FOD_OVERLAY_DST = '/overlay/R8qFodOverlay.apk'
-FOD_OVERLAY_SHA256 = '5bf6b71f23bdd8a4a1a542555fab966e09ec83ee6c1690aeab1869a64ec97087'
+FOD_OVERLAY_SHA256 = '32ef4670504ef21d4271ecaa82314d93afaf7904f71a37180753c55963746e47'
 
 
 def _stage_add(plans, plan, part, path, new_bytes, metadata_from):

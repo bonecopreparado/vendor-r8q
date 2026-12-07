@@ -226,6 +226,61 @@ def patch_elf_dt_strtab(data, replacements):
     return bytes(patched)
 
 
+FP_BRIDGE_REQUIRED_EXPORTS = frozenset({
+    'ss_fingerprint_open',
+    'ss_fingerprint_close',
+    'ss_set_notify_callback',
+    'ss_fingerprint_pre_enroll',
+    'ss_fingerprint_enroll',
+    'ss_fingerprint_post_enroll',
+    'ss_fingerprint_get_auth_id',
+    'ss_fingerprint_cancel',
+    'ss_fingerprint_enumerate',
+    'ss_fingerprint_remove',
+    'ss_fingerprint_set_active_group',
+    'ss_fingerprint_authenticate',
+    'ss_fingerprint_request',
+})
+
+
+def patch_elf_rodata_cstr(data, old_str, new_str):
+    """Replace a standalone NUL-terminated C string in ELF64 allocatable non-exec SHT_PROGBITS (.rodata)."""
+    if len(data) < 64 or data[:6] != b'\x7fELF\x02\x01' or data[18:20] != b'\xb7\x00':
+        raise ValueError('Expected AArch64 ELF64 binary')
+    old_b = old_str.encode('ascii')
+    new_b = new_str.encode('ascii')
+    if not new_b or len(new_b) > len(old_b):
+        raise ValueError(f'Invalid rodata replacement length: {old_str!r} -> {new_str!r}')
+    shoff = struct.unpack_from('<Q', data, 40)[0]
+    shentsize, shnum = struct.unpack_from('<HH', data, 58)
+    if shentsize < 64 or shoff + shentsize * shnum > len(data):
+        raise ValueError('Invalid ELF section header table')
+    needle = old_b + b'\x00'
+    hits = []
+    for i in range(shnum):
+        _, sh_type, sh_flags, _, sh_off, sh_size, _, _, _, _ = struct.unpack_from(
+            '<IIQQQQIIQQ', data, shoff + i * shentsize
+        )
+        # SHT_PROGBITS (1), SHF_ALLOC (0x2), not SHF_EXECINSTR (0x4)
+        if sh_type != 1 or not (sh_flags & 0x2) or (sh_flags & 0x4) or sh_size == 0:
+            continue
+        end_off = sh_off + sh_size
+        pos = sh_off
+        while True:
+            idx = data.find(needle, pos, end_off)
+            if idx < 0:
+                break
+            if idx == sh_off or data[idx - 1] == 0:
+                hits.append(idx)
+            pos = idx + 1
+    if len(hits) != 1:
+        raise ValueError(f'Expected exactly 1 standalone rodata literal {old_str!r}, found {len(hits)}')
+    patched = bytearray(data)
+    hit = hits[0]
+    patched[hit:hit + len(needle)] = new_b + (b'\x00' * (len(needle) - len(new_b)))
+    return bytes(patched)
+
+
 def elf(path):
     dynamic = subprocess.check_output(['readelf', '-dW', str(path)], text=True)
     symbols = subprocess.check_output(['readelf', '--dyn-syms', '--wide', str(path)], text=True)
@@ -563,19 +618,31 @@ def stage(plans, archive, reader, erofs, hyperos_vendor=None):
             bridge_bytes = fod_bridge_src.read_bytes()
             if bridge_bytes[:6] != b'\x7fELF\x02\x01' or bridge_bytes[18:20] != b'\xb7\x00':
                 raise ValueError('Unexpected ELF64 header for libfod_bridge.so')
-            # Move LineageOS real libbase.so from /lib64/libfbas.so -> /lib64/libfb00.so (updating SONAME)
-            # and place libfod_bridge.so (which has SONAME=libfbas.so, DT_NEEDED=libfb00.so) at /lib64/libfbas.so
-            # so android.hardware.biometrics.fingerprint-service.samsung loads it directly via DT_NEEDED
-            # (immune to AT_SECURE=1 LD_PRELOAD stripping across SELinux domain transitions).
+            _, _, bridge_exports = elf(fod_bridge_src)
+            missing_bridge_exports = sorted(FP_BRIDGE_REQUIRED_EXPORTS - bridge_exports)
+            if missing_bridge_exports:
+                raise ValueError(f'libfod_bridge.so missing wrapper exports: {missing_bridge_exports}')
+            # Move LineageOS real libbase.so from /lib64/libfbas.so -> /lib64/libfb00.so (updating SONAME),
+            # place libfod_bridge.so (SONAME=libfbas.so, DT_NEEDED=libfb00.so) at /lib64/libfbas.so,
+            # and redirect LegacyHAL::openHal dlopen("libbauthserver.so") -> dlopen("libfbas.so") so
+            # session-gated ss_fingerprint_* wrappers intercept enroll/authenticate/cancel/notify cleanly.
+            fp_svc_dst = '/bin/hw/android.hardware.biometrics.fingerprint-service.samsung'
+            patched_fp_svc = patch_elf_rodata_cstr(local[fp_svc_dst], 'libbauthserver.so', 'libfbas.so')
+            local[fp_svc_dst] = patched_fp_svc
             real_libbase = patch_elf_dt_strtab(local.pop('/lib64/libfbas.so'), {'libfbas.so': 'libfb00.so'})
             local['/lib64/libfb00.so'] = real_libbase
             metadata_sources['/lib64/libfb00.so'] = '/lib64/libbauthserver.so'
             local['/lib64/libfbas.so'] = bridge_bytes
             metadata_sources['/lib64/libfbas.so'] = '/lib64/libbauthserver.so'
-            recorded_files = [
-                ('/lib64/libfb00.so', None, sha(real_libbase)) if p == '/lib64/libfbas.so' else (p, o, s)
-                for p, o, s in recorded_files
-            ]
+            updated_records = []
+            for p, o, s in recorded_files:
+                if p == '/lib64/libfbas.so':
+                    updated_records.append(('/lib64/libfb00.so', None, sha(real_libbase)))
+                elif p == fp_svc_dst:
+                    updated_records.append((fp_svc_dst, o, sha(patched_fp_svc)))
+                else:
+                    updated_records.append((p, o, s))
+            recorded_files = updated_records
             recorded_files.append(('/lib64/libfbas.so', None, sha(bridge_bytes)))
             fod_bridge_staged = True
 

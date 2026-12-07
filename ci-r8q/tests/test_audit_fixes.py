@@ -470,6 +470,27 @@ class Tests(unittest.TestCase):
         self.assertIn('persist.vendor.sys.fp.\tu:object_r:vendor_public_vendor_default_prop:s0\n', pc)
         self.assertIn('ro.hardware.fp.\tu:object_r:vendor_public_vendor_default_prop:s0\n', pc)
 
+        init_rc = audit_fixes.strip_brightness_sync(
+            b'\nservice brightness_sync /vendor/bin/brightness_sync.sh\n    class main\n'
+        ).decode('utf-8')
+        self.assertIn('mkdir /data/vendor/biometrics/fp/User_0 0770 system system\n', init_rc)
+
+        # Verify patch_elf_rodata_cstr replaces standalone C string in SHT_PROGBITS (.rodata)
+        # while ignoring path suffixes like /vendor/lib64/libbauthserver.so
+        rodata = b'/vendor/lib64/libbauthserver.so\x00libbauthserver.so\x00libsfp_sensor.so\x00'
+        ehdr_ro = bytearray(64)
+        ehdr_ro[0:6] = b'\x7fELF\x02\x01'
+        ehdr_ro[18:20] = b'\xb7\x00'
+        ro_off = 64
+        sh_ro_off = ro_off + len(rodata)
+        struct.pack_into('<Q', ehdr_ro, 40, sh_ro_off)
+        struct.pack_into('<HH', ehdr_ro, 58, 64, 2)
+        sh_ro = struct.pack('<IIQQQQIIQQ', 0, 1, 0x2, 0, ro_off, len(rodata), 0, 0, 1, 0)
+        raw_ro = bytes(ehdr_ro) + rodata + bytes(64) + sh_ro
+        patched_ro = keymaster_tee.patch_elf_rodata_cstr(raw_ro, 'libbauthserver.so', 'libfbas.so')
+        self.assertEqual(len(patched_ro), len(raw_ro))
+        self.assertIn(b'/vendor/lib64/libbauthserver.so\x00libfbas.so\x00\x00\x00\x00\x00\x00\x00\x00libsfp_sensor.so\x00', patched_ro)
+
 
 if __name__ == '__main__':
     unittest.main()
