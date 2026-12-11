@@ -1,5 +1,5 @@
 /*
- * R8Q Optical UDFPS / HyperOS FOD Touch, Session-Gated HBM & BAuth Wrapper v8
+ * R8Q Optical UDFPS / HyperOS FOD Touch, Session-Gated HBM & BAuth Wrapper v9
  * Staged as /vendor/lib64/libfbas.so (DT_NEEDED + dlopen target of
  * android.hardware.biometrics.fingerprint-service.samsung, forwarding libbase
  * via DT_NEEDED /vendor/lib64/libfb00.so and forwarding ss_fingerprint_* to
@@ -7,13 +7,19 @@
  *
  * Key guarantees:
  *  1. Session-gated HBM & touch events: touchscreen hits at (540, 2144) ONLY
- *     boost panel brightness / send SEM_REQUEST_TOUCH_EVENT(2) while an active
+ *     engage panel HBM / send SEM_REQUEST_TOUCH_EVENT(2) while an active
  *     enroll or authenticate session is running (zero screen flash in PIN pad,
  *     keyboard, or regular apps).
- *  2. Full callback observability & cleanup: wraps ss_set_notify_callback so
- *     raw bauth ACQUIRED / ENROLLING / AUTHENTICATED / ERROR events are logged
- *     and HBM is immediately restored on session completion, cancel, or error.
- *  3. Ensures /data/vendor/biometrics/fp/User_<gid> exists before active-group
+ *  2. Proper Samsung S6E3FC3 BACKLIGHT_FINGERMASK_ON sequencing: writes
+ *     mask_brightness + mask_enable FIRST (without poisoning last_br_hbm via
+ *     BACKLIGHT_NORMAL) so the kernel executes TX_SMOOTH_DIMMING_OFF + ACL=0 +
+ *     TE-synced HBM + backlight-update lock, polls actual_mask_brightness, and
+ *     only falls back to panel0-backlight/brightness if actual_mask_brightness
+ *     remains 0.
+ *  3. Full callback & TrustZone observability: wraps ss_set_notify_callback
+ *     and interposes BAuth_Enroll_Do / BAuth_Enroll_Final to log exact TZ
+ *     percentage, quality flags, template length, and live panel HBM state.
+ *  4. Ensures /data/vendor/biometrics/fp/User_<gid> exists before active-group
  *     selection.
  */
 #define _GNU_SOURCE
@@ -44,6 +50,7 @@
 #define SEM_REQUEST_TOUCH_EVENT 22
 #define MASK_BRIGHTNESS_PATH "/sys/class/lcd/panel/mask_brightness"
 #define MASK_ENABLE_PATH "/sys/class/lcd/panel/mask_enable"
+#define ACTUAL_MASK_BRIGHTNESS_PATH "/sys/class/lcd/panel/actual_mask_brightness"
 #define ACL_PATH "/sys/class/lcd/panel/power_reduce"
 #define BACKLIGHT_PATH "/sys/class/backlight/panel0-backlight/brightness"
 #define MAX_BACKLIGHT_PATH "/sys/class/backlight/panel0-backlight/max_brightness"
@@ -54,6 +61,8 @@
 #define FOD_HIT_RADIUS 150
 #define DEFAULT_FOD_BL 319
 #define DEFAULT_SETTLE_MS 150
+#define MASK_WAIT_MAX_MS 120
+#define MASK_POST_SETTLE_MS 30
 #define MAX_SLOTS 10
 
 enum {
@@ -116,8 +125,15 @@ typedef struct {
 
 typedef void (*fp_notify_fn)(const fingerprint_msg_t* msg);
 
+typedef int (*bauth_enroll_do_fn)(uint32_t* opcode, void* tpl_buf, uint32_t* tpl_len,
+                                  uint32_t* prog, uint32_t* quality, int32_t* timeout);
+typedef int (*bauth_enroll_final_fn)(uint32_t* opcode, uint32_t* out_struct, int32_t* timeout);
+
 typedef struct {
     void* handle;
+    void* tz_handle;
+    bauth_enroll_do_fn real_enroll_do;
+    bauth_enroll_final_fn real_enroll_final;
     int (*open)(const char* id);
     int (*close)(void);
     int (*set_notify)(fp_notify_fn notify);
@@ -143,6 +159,47 @@ static atomic_int g_fp_mode = FP_MODE_IDLE;
 static atomic_int g_finger_down = 0;
 static int g_saved_bl = -1;
 static int g_saved_acl = -1;
+static int g_used_bl_fallback = 0;
+
+FOD_EXPORT int BAuth_Enroll_Do(uint32_t* opcode, void* tpl_buf, uint32_t* tpl_len,
+                               uint32_t* prog, uint32_t* quality, int32_t* timeout);
+FOD_EXPORT int BAuth_Enroll_Final(uint32_t* opcode, uint32_t* out_struct, int32_t* timeout);
+
+static void ensure_tz_loaded_locked(void) {
+    if (g_bauth.real_enroll_do != NULL && g_bauth.real_enroll_final != NULL) {
+        return;
+    }
+    if (!g_bauth.tz_handle) {
+        g_bauth.tz_handle = dlopen("libbauthtzcommon.so", RTLD_NOW);
+        if (!g_bauth.tz_handle) {
+            LOGW("dlopen(libbauthtzcommon.so) failed: %s", dlerror());
+        }
+    }
+    if (!g_bauth.real_enroll_do) {
+        bauth_enroll_do_fn fn = NULL;
+        if (g_bauth.tz_handle) {
+            fn = (bauth_enroll_do_fn)dlsym(g_bauth.tz_handle, "BAuth_Enroll_Do");
+        }
+        if (!fn || fn == BAuth_Enroll_Do) {
+            fn = (bauth_enroll_do_fn)dlsym(RTLD_NEXT, "BAuth_Enroll_Do");
+        }
+        if (fn && fn != BAuth_Enroll_Do) {
+            g_bauth.real_enroll_do = fn;
+        }
+    }
+    if (!g_bauth.real_enroll_final) {
+        bauth_enroll_final_fn fn = NULL;
+        if (g_bauth.tz_handle) {
+            fn = (bauth_enroll_final_fn)dlsym(g_bauth.tz_handle, "BAuth_Enroll_Final");
+        }
+        if (!fn || fn == BAuth_Enroll_Final) {
+            fn = (bauth_enroll_final_fn)dlsym(RTLD_NEXT, "BAuth_Enroll_Final");
+        }
+        if (fn && fn != BAuth_Enroll_Final) {
+            g_bauth.real_enroll_final = fn;
+        }
+    }
+}
 
 static int ensure_bauth_loaded(void) {
     pthread_mutex_lock(&g_bauth_lock);
@@ -150,6 +207,7 @@ static int ensure_bauth_loaded(void) {
         pthread_mutex_unlock(&g_bauth_lock);
         return 1;
     }
+    ensure_tz_loaded_locked();
     void* h = dlopen("libbauthserver.so", RTLD_NOW);
     if (!h) {
         LOGE("dlopen(libbauthserver.so) failed: %s", dlerror());
@@ -174,12 +232,13 @@ static int ensure_bauth_loaded(void) {
         !g_bauth.authenticate || !g_bauth.cancel || !g_bauth.request) {
         LOGE("Missing required symbols in libbauthserver.so");
         dlclose(h);
-        memset(&g_bauth, 0, sizeof(g_bauth));
+        g_bauth.handle = NULL;
         pthread_mutex_unlock(&g_bauth_lock);
         return 0;
     }
     g_bauth.handle = h;
-    LOGI("Loaded real libbauthserver.so dispatch table");
+    LOGI("Loaded real libbauthserver.so dispatch table (tz_do=%d tz_final=%d)",
+         g_bauth.real_enroll_do != NULL, g_bauth.real_enroll_final != NULL);
     pthread_mutex_unlock(&g_bauth_lock);
     return 1;
 }
@@ -236,6 +295,55 @@ static int read_sysfs_int(const char* path) {
     return val;
 }
 
+FOD_EXPORT int BAuth_Enroll_Do(uint32_t* opcode, void* tpl_buf, uint32_t* tpl_len,
+                               uint32_t* prog, uint32_t* quality, int32_t* timeout) {
+    pthread_mutex_lock(&g_bauth_lock);
+    ensure_tz_loaded_locked();
+    bauth_enroll_do_fn real_fn = g_bauth.real_enroll_do;
+    pthread_mutex_unlock(&g_bauth_lock);
+    if (!real_fn) {
+        LOGE("tz BAuth_Enroll_Do real symbol unavailable");
+        return -1;
+    }
+    uint32_t op_in = opcode ? *opcode : 0U;
+    int rc = real_fn(opcode, tpl_buf, tpl_len, prog, quality, timeout);
+    uint32_t op_out = opcode ? *opcode : 0U;
+    uint32_t len_out = tpl_len ? *tpl_len : 0U;
+    uint32_t q_out = quality ? *quality : 0U;
+    int32_t to_out = timeout ? *timeout : 0;
+    uint32_t p0 = prog ? prog[0] : 0U;
+    uint32_t p1 = prog ? prog[1] : 0U;
+    uint32_t p2 = prog ? prog[2] : 0U;
+    uint32_t p3 = prog ? prog[3] : 0U;
+    if (rc != 0 || op_out == 0U || op_out == 6U || q_out != 0U || p0 != 0U) {
+        int bl_now = read_sysfs_int(BACKLIGHT_PATH);
+        int mask_now = read_sysfs_int(ACTUAL_MASK_BRIGHTNESS_PATH);
+        LOGI("tz BAuth_Enroll_Do rc=%d op=%u->%u tpl=%u pct=%u f4=%u f8=%u cap=%u qual=0x%x to=%d bl=%d mask=%d",
+             rc, op_in, op_out, len_out, p0, p1, p2, p3, q_out, to_out, bl_now, mask_now);
+    }
+    return rc;
+}
+
+FOD_EXPORT int BAuth_Enroll_Final(uint32_t* opcode, uint32_t* out_struct, int32_t* timeout) {
+    pthread_mutex_lock(&g_bauth_lock);
+    ensure_tz_loaded_locked();
+    bauth_enroll_final_fn real_fn = g_bauth.real_enroll_final;
+    pthread_mutex_unlock(&g_bauth_lock);
+    if (!real_fn) {
+        LOGE("tz BAuth_Enroll_Final real symbol unavailable");
+        return -1;
+    }
+    uint32_t op_in = opcode ? *opcode : 0U;
+    int rc = real_fn(opcode, out_struct, timeout);
+    uint32_t op_out = opcode ? *opcode : 0U;
+    uint32_t r0 = out_struct ? out_struct[0] : 0U;
+    uint32_t r1 = out_struct ? out_struct[1] : 0U;
+    int32_t to_out = timeout ? *timeout : 0;
+    LOGI("tz BAuth_Enroll_Final rc=%d op=%u->%u r0=%u r1=%u to=%d",
+         rc, op_in, op_out, r0, r1, to_out);
+    return rc;
+}
+
 static void send_finger_up(void) {
     pthread_mutex_lock(&g_hbm_lock);
     if (atomic_exchange(&g_finger_down, 0) == 1) {
@@ -245,14 +353,17 @@ static void send_finger_up(void) {
         }
         write_sysfs(MASK_ENABLE_PATH, "0");
         write_sysfs(MASK_BRIGHTNESS_PATH, "0");
-        if (g_saved_acl >= 0) {
-            write_sysfs_int(ACL_PATH, g_saved_acl);
-            g_saved_acl = -1;
+        if (g_used_bl_fallback) {
+            if (g_saved_acl >= 0) {
+                write_sysfs_int(ACL_PATH, g_saved_acl);
+            }
+            if (g_saved_bl > 0) {
+                write_sysfs_int(BACKLIGHT_PATH, g_saved_bl);
+            }
+            g_used_bl_fallback = 0;
         }
-        if (g_saved_bl > 0) {
-            write_sysfs_int(BACKLIGHT_PATH, g_saved_bl);
-            g_saved_bl = -1;
-        }
+        g_saved_acl = -1;
+        g_saved_bl = -1;
     }
     pthread_mutex_unlock(&g_hbm_lock);
 }
@@ -277,6 +388,7 @@ static void send_finger_down(int x, int y) {
         if (cur_acl >= 0) {
             g_saved_acl = cur_acl;
         }
+        g_used_bl_fallback = 0;
 
         int target_bl = req_bl;
         if (cur_bl > target_bl) {
@@ -286,20 +398,54 @@ static void send_finger_down(int x, int y) {
             target_bl = max_bl;
         }
 
-        write_sysfs(ACL_PATH, "0");
-        write_sysfs_int(BACKLIGHT_PATH, target_bl);
+        /*
+         * Trigger Samsung's native BACKLIGHT_FINGERMASK_ON path FIRST without
+         * writing BACKLIGHT_PATH so last_br_hbm stays false and S6E3FC3 sends
+         * TX_SMOOTH_DIMMING_OFF + ACL=0 + TE-synced HBM + BL update lock.
+         */
         write_sysfs_int(MASK_BRIGHTNESS_PATH, target_bl);
         write_sysfs(MASK_ENABLE_PATH, "1");
         pthread_mutex_unlock(&g_hbm_lock);
 
-        usleep((useconds_t)settle_ms * 1000U);
+        int actual_mask = 0;
+        int waited_ms = 0;
+        while (waited_ms < MASK_WAIT_MAX_MS &&
+               atomic_load(&g_finger_down) == 1 &&
+               atomic_load(&g_fp_mode) != FP_MODE_IDLE) {
+            actual_mask = read_sysfs_int(ACTUAL_MASK_BRIGHTNESS_PATH);
+            if (actual_mask > 0) {
+                break;
+            }
+            usleep(10000U);
+            waited_ms += 10;
+        }
+
+        if (actual_mask > 0) {
+            usleep((useconds_t)MASK_POST_SETTLE_MS * 1000U);
+            waited_ms += MASK_POST_SETTLE_MS;
+        } else if (atomic_load(&g_finger_down) == 1 && atomic_load(&g_fp_mode) != FP_MODE_IDLE) {
+            /* No frame commit triggered finger_mask: fall back to direct backlight HBM */
+            pthread_mutex_lock(&g_hbm_lock);
+            if (atomic_load(&g_finger_down) == 1 && atomic_load(&g_fp_mode) != FP_MODE_IDLE) {
+                write_sysfs(ACL_PATH, "0");
+                write_sysfs_int(BACKLIGHT_PATH, target_bl);
+                g_used_bl_fallback = 1;
+            }
+            pthread_mutex_unlock(&g_hbm_lock);
+            usleep((useconds_t)settle_ms * 1000U);
+            waited_ms += settle_ms;
+            actual_mask = read_sysfs_int(ACTUAL_MASK_BRIGHTNESS_PATH);
+        }
 
         pthread_mutex_lock(&g_hbm_lock);
         if (atomic_load(&g_finger_down) == 1 && atomic_load(&g_fp_mode) != FP_MODE_IDLE) {
+            int bl_now = read_sysfs_int(BACKLIGHT_PATH);
+            int acl_now = read_sysfs_int(ACL_PATH);
             if (ensure_bauth_loaded() && g_bauth.request) {
                 int rc = g_bauth.request(SEM_REQUEST_TOUCH_EVENT, NULL, 0, NULL, 0, 2);
-                LOGI("finger DOWN (%d,%d) mode=%d bl=%d->%d acl=%d->0 wait=%dms -> SEM_REQUEST_TOUCH_EVENT(2) rc=%d",
-                     x, y, mode, cur_bl, target_bl, cur_acl, settle_ms, rc);
+                LOGI("finger DOWN (%d,%d) mode=%d mask=%d fb=%d bl=%d->%d(now=%d) acl=%d->%d wait=%dms -> SEM_REQUEST_TOUCH_EVENT(2) rc=%d",
+                     x, y, mode, actual_mask, g_used_bl_fallback,
+                     cur_bl, target_bl, bl_now, cur_acl, acl_now, waited_ms, rc);
             }
         }
         pthread_mutex_unlock(&g_hbm_lock);
@@ -322,10 +468,12 @@ static void bridge_notify_callback(const fingerprint_msg_t* msg) {
             LOGI("notify ACQUIRED info=%d", msg->data.acquired.acquired_info);
             break;
         case FP_MSG_TEMPLATE_ENROLLING:
-            LOGI("notify ENROLLING gid=%u fid=%u rem=%u",
+            LOGI("notify ENROLLING gid=%u fid=%u rem=%u bl=%d mask=%d",
                  msg->data.enroll.finger.gid,
                  msg->data.enroll.finger.fid,
-                 msg->data.enroll.samples_remaining);
+                 msg->data.enroll.samples_remaining,
+                 read_sysfs_int(BACKLIGHT_PATH),
+                 read_sysfs_int(ACTUAL_MASK_BRIGHTNESS_PATH));
             if (msg->data.enroll.samples_remaining == 0) {
                 atomic_store(&g_fp_mode, FP_MODE_IDLE);
                 send_finger_up();
@@ -424,7 +572,9 @@ FOD_EXPORT int ss_fingerprint_enroll(const hw_auth_token_t* hat, uint32_t gid, u
     if (rc == 0) {
         atomic_store(&g_fp_mode, FP_MODE_ENROLL);
     }
-    LOGI("ss_fingerprint_enroll(gid=%u, timeout=%u) -> %d", gid, timeout_sec, rc);
+    LOGI("ss_fingerprint_enroll(gid=%u, timeout=%u, hat_ver=%u, has_ch=%d) -> %d",
+         gid, timeout_sec, hat ? (unsigned)hat->version : 255U,
+         (hat && hat->challenge != 0) ? 1 : 0, rc);
     return rc;
 }
 
@@ -635,7 +785,7 @@ static void fod_bridge_init(void) {
     pthread_t tid;
     if (pthread_create(&tid, NULL, touch_monitor_thread, NULL) == 0) {
         pthread_detach(tid);
-        LOGI("r8q FOD session-gated bridge initialized (v8: bl=319, acl=0, settle=150ms)");
+        LOGI("r8q FOD session-gated bridge initialized (v9: mask_hbm=319, tz_hooks=on)");
     } else {
         LOGE("Failed to start FOD touch monitor thread");
     }

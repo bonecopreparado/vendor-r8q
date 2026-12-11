@@ -240,6 +240,8 @@ FP_BRIDGE_REQUIRED_EXPORTS = frozenset({
     'ss_fingerprint_set_active_group',
     'ss_fingerprint_authenticate',
     'ss_fingerprint_request',
+    'BAuth_Enroll_Do',
+    'BAuth_Enroll_Final',
 })
 
 
