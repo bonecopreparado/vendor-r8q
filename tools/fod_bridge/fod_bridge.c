@@ -1,5 +1,5 @@
 /*
- * R8Q Optical UDFPS / HyperOS FOD Touch, Session-Gated HBM & BAuth Wrapper v10
+ * R8Q Optical UDFPS / HyperOS FOD Touch, Session-Gated HBM & BAuth Wrapper v11
  * Staged as /vendor/lib64/libfbas.so (DT_NEEDED + dlopen target of
  * android.hardware.biometrics.fingerprint-service.samsung, forwarding libbase
  * via DT_NEEDED /vendor/lib64/libfb00.so and forwarding ss_fingerprint_* to
@@ -11,10 +11,9 @@
  *     enroll or authenticate session is running (zero screen flash in PIN pad,
  *     keyboard, or regular apps).
  *  2. Full 800-nit S6E3FC3 HBM (bl=486, ACL=0, 150ms optical settle) with
- *     clean restore on finger UP, session end, cancel, or error.
- *  3. Direct vtable-verified FPBAuthService state inspection on ENROLLING
- *     callbacks to log exact TrustZone percentage, quality bitmask, and
- *     BAuth_Enroll_Final results alongside live panel brightness.
+ *     live debug.r8q.fod.{bl,delay} tuning overrides and clean restore.
+ *  3. Direct vtable-verified FPBAuthService state + 192x224 captured image
+ *     statistics on ENROLLING callbacks to diagnose optical exposure & TZ state.
  *  4. Ensures /data/vendor/biometrics/fp/User_<gid> exists before active-group
  *     selection.
  */
@@ -49,6 +48,7 @@
 #define ACTUAL_MASK_BRIGHTNESS_PATH "/sys/class/lcd/panel/actual_mask_brightness"
 #define ACL_PATH "/sys/class/lcd/panel/power_reduce"
 #define BACKLIGHT_PATH "/sys/class/backlight/panel0-backlight/brightness"
+#define ACTUAL_BACKLIGHT_PATH "/sys/class/backlight/panel0-backlight/actual_brightness"
 #define MAX_BACKLIGHT_PATH "/sys/class/backlight/panel0-backlight/max_brightness"
 
 /* Samsung Galaxy S20 FE (r8q) optical Goodix GW9558 geometry */
@@ -59,7 +59,7 @@
 #define DEFAULT_SETTLE_MS 150
 #define MAX_SLOTS 10
 
-/* Verified offsets inside r8q libbauthserver.so android::FPBAuthService */
+/* Verified offsets inside r8q libbauthserver.so android::FPBAuthService (size 0x2eb7000) */
 #define FP_OFF_QUALITY 0x2ea6240UL
 #define FP_OFF_PERCENTAGE 0x2ea677cUL
 #define FP_OFF_FIELD4 0x2ea6780UL
@@ -67,6 +67,11 @@
 #define FP_OFF_CAPTURED 0x2ea6788UL
 #define FP_OFF_FINAL_R0 0x2ea67b8UL
 #define FP_OFF_FINAL_R1 0x2ea67bcUL
+#define FP_OFF_IMG_BUF 0x2ea67c0UL
+#define FP_OFF_IMG_LEN 0x2eb67c0UL
+#define FP_OFF_ENROLL_TYPE 0x2eb6a7cUL
+#define FP_OFF_DISP_STAT 0x2eb6aa8UL
+#define FP_OFF_TSP_STAT 0x2eb6ab7UL
 
 enum {
     FP_MODE_IDLE = 0,
@@ -196,18 +201,27 @@ static int ensure_bauth_loaded(void) {
     return 1;
 }
 
-static int get_prop_int(const char* name, int def_val) {
+static int get_prop_int_override(const char* name, int* out_val) {
     char buf[PROP_VALUE_MAX];
     int len = __system_property_get(name, buf);
     if (len <= 0) {
-        return def_val;
+        return 0;
     }
     char* end = NULL;
     long v = strtol(buf, &end, 10);
     if (end == buf || v <= 0 || v > 10000) {
-        return def_val;
+        return 0;
     }
-    return (int)v;
+    *out_val = (int)v;
+    return 1;
+}
+
+static int get_prop_int(const char* name, int def_val) {
+    int val = def_val;
+    if (get_prop_int_override(name, &val)) {
+        return val;
+    }
+    return def_val;
 }
 
 static void write_sysfs(const char* path, const char* val) {
@@ -295,6 +309,68 @@ static void send_finger_up(void) {
     pthread_mutex_unlock(&g_hbm_lock);
 }
 
+static void log_captured_image_stats(const uint8_t* fp, uint32_t w, uint32_t h) {
+    uint32_t img_len = *(const uint32_t*)(fp + FP_OFF_IMG_LEN);
+    const uint8_t* img = fp + FP_OFF_IMG_BUF;
+    uint32_t et = *(const uint32_t*)(fp + FP_OFF_ENROLL_TYPE);
+    uint8_t ds = *(const uint8_t*)(fp + FP_OFF_DISP_STAT);
+    uint8_t ts = *(const uint8_t*)(fp + FP_OFF_TSP_STAT);
+
+    if (img_len == 0 || img_len > 65536U) {
+        LOGI("img len=%u et=%u ds=%u ts=%u head=%02x%02x%02x%02x%02x%02x%02x%02x",
+             img_len, et, (unsigned)ds, (unsigned)ts,
+             img[0], img[1], img[2], img[3], img[4], img[5], img[6], img[7]);
+        return;
+    }
+
+    uint32_t min_v = 255U;
+    uint32_t max_v = 0U;
+    uint64_t sum = 0;
+    uint64_t sum_sq = 0;
+    uint32_t zeros = 0;
+    uint32_t sats = 0;
+    for (uint32_t i = 0; i < img_len; i++) {
+        uint32_t v = img[i];
+        if (v < min_v) min_v = v;
+        if (v > max_v) max_v = v;
+        sum += v;
+        sum_sq += (uint64_t)v * v;
+        if (v == 0U) zeros++;
+        if (v == 255U) sats++;
+    }
+    uint32_t mean = (uint32_t)(sum / img_len);
+    uint64_t mean_sq = (uint64_t)mean * mean;
+    uint64_t avg_sq = sum_sq / img_len;
+    uint32_t var = (avg_sq > mean_sq) ? (uint32_t)(avg_sq - mean_sq) : 0U;
+
+    LOGI("img len=%u min=%u max=%u mean=%u var=%u z=%u sat=%u et=%u ds=%u ts=%u head=%02x%02x%02x%02x%02x%02x%02x%02x",
+         img_len, min_v, max_v, mean, var, zeros, sats, et, (unsigned)ds, (unsigned)ts,
+         img[0], img[1], img[2], img[3], img[4], img[5], img[6], img[7]);
+
+    if (w == 192U && h == 224U && img_len >= 192U * 224U) {
+        unsigned g[4][4];
+        for (int gy = 0; gy < 4; gy++) {
+            for (int gx = 0; gx < 4; gx++) {
+                uint64_t bsum = 0;
+                uint32_t y0 = (uint32_t)gy * 56U;
+                uint32_t x0 = (uint32_t)gx * 48U;
+                for (uint32_t y = y0; y < y0 + 56U; y++) {
+                    const uint8_t* row = img + y * 192U + x0;
+                    for (uint32_t x = 0; x < 48U; x++) {
+                        bsum += row[x];
+                    }
+                }
+                g[gy][gx] = (unsigned)(bsum / (56U * 48U));
+            }
+        }
+        LOGI("img grid4x4 r0=[%u,%u,%u,%u] r1=[%u,%u,%u,%u] r2=[%u,%u,%u,%u] r3=[%u,%u,%u,%u]",
+             g[0][0], g[0][1], g[0][2], g[0][3],
+             g[1][0], g[1][1], g[1][2], g[1][3],
+             g[2][0], g[2][1], g[2][2], g[2][3],
+             g[3][0], g[3][1], g[3][2], g[3][3]);
+    }
+}
+
 static void send_finger_down(int x, int y) {
     pthread_mutex_lock(&g_hbm_lock);
     int mode = atomic_load(&g_fp_mode);
@@ -306,8 +382,15 @@ static void send_finger_down(int x, int y) {
         int cur_bl = read_sysfs_int(BACKLIGHT_PATH);
         int max_bl = read_sysfs_int(MAX_BACKLIGHT_PATH);
         int cur_acl = read_sysfs_int(ACL_PATH);
-        int req_bl = get_prop_int("persist.vendor.sys.fp.fod.bl", DEFAULT_FOD_BL);
-        int settle_ms = get_prop_int("persist.vendor.sys.fp.fod.delay", DEFAULT_SETTLE_MS);
+
+        int dbg_bl = 0;
+        int has_dbg_bl = get_prop_int_override("debug.r8q.fod.bl", &dbg_bl);
+        int req_bl = has_dbg_bl ? dbg_bl : get_prop_int("persist.vendor.sys.fp.fod.bl", DEFAULT_FOD_BL);
+
+        int dbg_delay = 0;
+        int settle_ms = get_prop_int_override("debug.r8q.fod.delay", &dbg_delay)
+                            ? dbg_delay
+                            : get_prop_int("persist.vendor.sys.fp.fod.delay", DEFAULT_SETTLE_MS);
 
         if (cur_bl > 0) {
             g_saved_bl = cur_bl;
@@ -317,7 +400,7 @@ static void send_finger_down(int x, int y) {
         }
 
         int target_bl = req_bl;
-        if (cur_bl > target_bl) {
+        if (!has_dbg_bl && cur_bl > target_bl) {
             target_bl = cur_bl;
         }
         if (max_bl > 0 && target_bl > max_bl) {
@@ -335,11 +418,12 @@ static void send_finger_down(int x, int y) {
         pthread_mutex_lock(&g_hbm_lock);
         if (atomic_load(&g_finger_down) == 1 && atomic_load(&g_fp_mode) != FP_MODE_IDLE) {
             int bl_now = read_sysfs_int(BACKLIGHT_PATH);
+            int bl_act = read_sysfs_int(ACTUAL_BACKLIGHT_PATH);
             int acl_now = read_sysfs_int(ACL_PATH);
             if (ensure_bauth_loaded() && g_bauth.request) {
                 int rc = g_bauth.request(SEM_REQUEST_TOUCH_EVENT, NULL, 0, NULL, 0, 2);
-                LOGI("finger DOWN (%d,%d) mode=%d bl=%d->%d(now=%d,max=%d) acl=%d->%d wait=%dms -> SEM_REQUEST_TOUCH_EVENT(2) rc=%d",
-                     x, y, mode, cur_bl, target_bl, bl_now, max_bl, cur_acl, acl_now, settle_ms, rc);
+                LOGI("finger DOWN (%d,%d) mode=%d bl=%d->%d(now=%d,act=%d,max=%d) acl=%d->%d wait=%dms -> SEM_REQUEST_TOUCH_EVENT(2) rc=%d",
+                     x, y, mode, cur_bl, target_bl, bl_now, bl_act, max_bl, cur_acl, acl_now, settle_ms, rc);
             }
         }
         pthread_mutex_unlock(&g_hbm_lock);
@@ -363,6 +447,7 @@ static void bridge_notify_callback(const fingerprint_msg_t* msg) {
             break;
         case FP_MSG_TEMPLATE_ENROLLING: {
             int bl_now = read_sysfs_int(BACKLIGHT_PATH);
+            int bl_act = read_sysfs_int(ACTUAL_BACKLIGHT_PATH);
             const uint8_t* fp = resolve_fp_bauth_service();
             if (fp) {
                 uint32_t qual = *(const uint32_t*)(fp + FP_OFF_QUALITY);
@@ -372,17 +457,18 @@ static void bridge_notify_callback(const fingerprint_msg_t* msg) {
                 uint32_t cap = *(const uint32_t*)(fp + FP_OFF_CAPTURED);
                 uint32_t fin0 = *(const uint32_t*)(fp + FP_OFF_FINAL_R0);
                 uint32_t fin1 = *(const uint32_t*)(fp + FP_OFF_FINAL_R1);
-                LOGI("notify ENROLLING gid=%u fid=%u rem=%u bl=%d qual=0x%x pct=%u f4=%u f8=%u cap=%u fin=(%u,%u)",
+                LOGI("notify ENROLLING gid=%u fid=%u rem=%u bl=%d(act=%d) qual=0x%x pct=%u f4=%u f8=%u cap=%u fin=(%u,%u)",
                      msg->data.enroll.finger.gid,
                      msg->data.enroll.finger.fid,
                      msg->data.enroll.samples_remaining,
-                     bl_now, qual, pct, f4, f8, cap, fin0, fin1);
+                     bl_now, bl_act, qual, pct, f4, f8, cap, fin0, fin1);
+                log_captured_image_stats(fp, fin0, fin1);
             } else {
-                LOGI("notify ENROLLING gid=%u fid=%u rem=%u bl=%d fp=null",
+                LOGI("notify ENROLLING gid=%u fid=%u rem=%u bl=%d(act=%d) fp=null",
                      msg->data.enroll.finger.gid,
                      msg->data.enroll.finger.fid,
                      msg->data.enroll.samples_remaining,
-                     bl_now);
+                     bl_now, bl_act);
             }
             if (msg->data.enroll.samples_remaining == 0) {
                 atomic_store(&g_fp_mode, FP_MODE_IDLE);
@@ -696,7 +782,7 @@ static void fod_bridge_init(void) {
     pthread_t tid;
     if (pthread_create(&tid, NULL, touch_monitor_thread, NULL) == 0) {
         pthread_detach(tid);
-        LOGI("r8q FOD session-gated bridge initialized (v10: bl=486, fp_inspect=on)");
+        LOGI("r8q FOD session-gated bridge initialized (v11: bl=486, img_stats=on, debug_override=on)");
     } else {
         LOGE("Failed to start FOD touch monitor thread");
     }
